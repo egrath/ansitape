@@ -5,6 +5,11 @@ on `ansitape`.  It must be kept up to date at all times: whenever a decision is
 made, a task is completed, or a relevant fact is learned, record it here.
 The full conversation log lives in `.opencode/session.txt`.
 
+**ACTIVE WORK ORDER:** `WORKORDER.md` is the engineering specification for the
+current correctness/reliability effort (phases 0–9, see `PROGRESS.md` for
+live status).  Where the work order conflicts with older decisions below, the
+work order and the newest decision number win.
+
 ## What this is
 
 `ansitape` is a 1986 public-domain Unix program (HQDA Army AI Center, David S.
@@ -182,5 +187,8 @@ there.  The mtio path is unchanged 1986 logic behind `#ifdef HAVE_MTIO`.
 - [x] Man pages updated (`ansitape.1`, `ansitape.5.tbl` — SIMH image format documented)
 - [x] Manual-page texts built by default (`build/ansitape.1.txt`, `build/ansitape.5.txt`)
 - [x] `docs/examples.txt` written and every command in it verified
+- [x] WORKORDER.md executed: Phases 0–9 complete, REPORT.md written;
+      46/46 tests green in all four build flavors; expected-fail registry
+      empty; nothing pushed
 - [x] Full round-trip suite passing on macOS (files, pipes, append, listing, error paths)
 - [ ] Validation on Linux (build + round trip) — pending, no Linux/docker on this machine

@@ -4,7 +4,7 @@ NAME
      ansitape - ANSI-standard magtape label program
 
 SYNOPSIS
-     ansitape txrc[vqfaei3] [mt=device-or-image]
+     ansitape txrc[wbvqfaei3] [mt=device-or-image]
 	  [vo=volume-name] [rs=[ r | recordsize ]] [bs=blocksize]
 	  [rf=[ v | f ]] [cc=[ i | f | e ]]
 	  filename1 filename2 . . .
@@ -79,7 +79,30 @@ FUNCTION LETTERS
 
      x	   Extract all files from the tape.  Files are placed in the current di-
 	   rectory.  Protection is r/w to  everyone,  modified	by  the  current
-	   umask(2).
+	   umask(2).   An  existing file is never overwritten: the extraction of
+	   that file fails with a diagnostic and a nonzero  exit  status  unless
+	   the w key letter is given.
+
+     w	   Allow  extraction  to overwrite existing files, and allow raw cloning
+	   (b) to write a physical destination tape.  Without  w,  ansitape  re-
+	   fuses  to  replace  an  existing file, skips it, and reports failure.
+	   Overwriting an existing symbolic link is never done implicitly.
+
+     b	   Raw tape cloning: copy the complete logical	record	structure  of  a
+	   tape  to another medium without interpreting labels, character encod-
+	   ings, carriage control or record contents.  The destination is  given
+	   as the first filename argument:
+
+		ansitape -b mt=src.tap dst.tap
+
+		ansitape -b mt=src.tap -	    (clone to stdout)
+
+		ansitape -b mt=- dst.tap	    (clone from stdin)
+
+	   Record  boundaries,	lengths, contents, tape marks, consecutive marks
+	   and error-flag indicators are preserved; for image sources  the  copy
+	   is  byte-for-byte  exact.  A physical destination tape requires w.  A
+	   failed clone removes a destination file it created itself.
 
      t	   List all of the names on the tape.
 
@@ -89,18 +112,18 @@ MODIFIER KEY LETTERS
 
      v	   Normally ansitape does its work silently; the v (verbose) option dis-
 	   plays the name of each file ansitape treats, preceded by the function
-	   letter.   It  also  displays  the  volume  name of each tape as it is
-	   mounted.  When used with the t option, ansitape displays  the  number
+	   letter.  It also displays the volume name  of  each	tape  as  it  is
+	   mounted.   When  used with the t option, ansitape displays the number
 	   of tape blocks used by each file, the record format, and the carriage
 	   control option.
 
-     q	   Query  before  writing  anything.   On  write  (c or r options), this
+     q	   Query before writing anything.  On  write  (c  or  r  options),  this
 	   causes ansitape to ask before writing to the tape.  On extract opera-
 	   tions, ansitape displays the Unix pathname, and asks if it should ex-
-	   tract the file.  Any response starting with a 'y' or 'Y'  means  yes,
+	   tract  the  file.  Any response starting with a 'y' or 'Y' means yes,
 	   any other response (including an empty line) means no.
 
-     f	   File  I/O is done to standard i/o instead.  For example, when writing
+     f	   File I/O is done to standard i/o instead.  For example, when  writing
 	   a tape file that is to contain a lint listing, we could specify
 
 		lint xyz.c | ansitape rf xyz.lint
@@ -111,63 +134,67 @@ MODIFIER KEY LETTERS
 		ansitape r /tmp/xyz.lint
 		rm /tmp/xyz.lint
 
-	   When reading, this option causes the extracted files to  be	sent  to
+	   When  reading,  this  option causes the extracted files to be sent to
 	   stdout instead of a disk file.
 
-     a	   The	tape  should  be  read	or written with the ASCII character set.
+     a	   The tape should be read or written  with  the  ASCII  character  set.
 	   This is the default.
 
-     e	   The tape should be written with the EBCDIC character set.   The  map-
-	   ping  is  the  same	one  used by the dd(1) program with conv=ebcdic.
-	   This option is automatically enabled if  IBM-format	labels	are  se-
+     e	   The	tape  should be written with the EBCDIC character set.	The map-
+	   ping is the same one used by  the  dd(1)  program  with  conv=ebcdic.
+	   This  option  is  automatically  enabled if IBM-format labels are se-
 	   lected.
 
-     i	   Use	IBM-format tape labels.  The IBM format is very similar, but not
-	   identical, to the ANSI standard.  The major difference  is  that  the
-	   tape  will contain no HDR3 or HDR4 records, thus restricting the name
+     i	   Use IBM-format tape labels.	The IBM format is very similar, but  not
+	   identical,  to  the	ANSI standard.	The major difference is that the
+	   tape will contain no HDR3 or HDR4 records, thus restricting the  name
 	   of the files on the tape to 17 characters.  This option automatically
-	   selects the EBCDIC character set for output.  To make  an  IBM-format
-	   label  on a tape using the ASCII character set (why?), use the option
+	   selects  the  EBCDIC character set for output.  To make an IBM-format
+	   label on a tape using the ASCII character set (why?), use the  option
 	   sequence ia.
 
      3	   Do not write HDR3 or HDR4 labels.  The HDR3 label is reserved for the
 	   use of the operating system that created the file.  HDR4 is for over-
 	   flow of filenames that are longer than the 17 characters allocated in
-	   the HDR1 label.  Not all systems process these labels  correctly,  or
+	   the	HDR1  label.  Not all systems process these labels correctly, or
 	   even ignore them correctly.	This switch suppresses the HDR3 and HDR4
 	   labels when the tape is to be transfered to a system that would choke
 	   on them.
 
 FUNCTION MODIFIERS
-     Each  of  these options should be given as a separate argument to ansitape.
-     Multiple options may be specified.  They must appear as after the	key-let-
+     Each of these options should be given as a separate argument  to  ansitape.
+     Multiple  options may be specified.  They must appear as after the key-let-
      ter options above, and before any filename arguments.
 
      mt= device or image
-	   Select  the	tape medium: a physical tape device (where the operating
-	   system still supports them, i.e. not on macOS) or a SIMH-format  tape
-	   image  file.   The  two  are  told apart automatically: character and
-	   block devices are used as real tape drives, all other files are  SIMH
+	   Select the tape medium: a physical tape device (where  the  operating
+	   system  still supports them, i.e. not on macOS) or a SIMH-format tape
+	   image file.	The two are  told  apart  automatically:  character  and
+	   block  devices are used as real tape drives, all other files are SIMH
 	   tape images (each record stored as a 4-byte little-endian length, the
-	   record  data, and the same length again; a zero length word is a tape
+	   record data, and the same length again; a zero length word is a  tape
 	   mark).  If this option is omitted, the tape is read from standard in-
 	   put or written to standard output; mt=- does the same explicitly.
 
      vo=volume-name
-	   Specify the name of the output volume.  Normally,  this  defaults  to
-	   the	first  six  characters of your login name.  The string 'UNIX' is
+	   Specify  the  name  of the output volume.  Normally, this defaults to
+	   the first six characters of your login name.  The  string  'UNIX'  is
 	   used as the default if ansitape cannot determine your login name.
 
      rs=recordsize
-	   Specify the output recordsize in bytes.  This is the maximum size  in
-	   the	case  of  variable-format  files.  This option also turns on the
-	   fixed-record-format option.	Thus,  if  you	want  to  have	variable
+	   Specify  the output recordsize in bytes.  This is the maximum size in
+	   the case of variable-format files.  This option  also  turns  on  the
+	   fixed-record-format	option.   Thus,  if  you  want	to have variable
 	   record sizes with a smaller maximum, you must specify
 
 				    rs=recordsize rf=v
 
-	   When  the  recordsize  is manually given, ansitape does not read disk
-	   files to determine the maximum record length.
+	   When the recordsize is manually given, ansitape does  not  read  disk
+	   files to determine the maximum record length.  Malformed values (non-
+	   numeric,  negative,	zero,  larger  than  99999)  are rejected with a
+	   nonzero exit status.  A recordsize larger than the  blocksize  is  an
+	   error,  as  is  a blocksize that is not a multiple of a fixed record-
+	   size.
 
      rs=r  This is a variant of the rs= option.  This causes  ansitape	to  read
 	   all	disk  files for recordsize, regardless of their size.  Normally,
@@ -175,35 +202,66 @@ FUNCTION MODIFIERS
 	   this option also implies variable-length records.
 
      bs=blocksize
-	   Specify  the output blocksize, in bytes.  As many records as will fit
-	   are crammed into each physical tape block.  ANSI standards limit this
-	   to 2048 bytes (the default), but you may specify more  or  less.   Be
-	   advised  that  specifying  more may prevent some systems from reading
-	   the tape.
+	   Specify  the  output  blocksize,  in  bytes	(18  to 99999).  As many
+	   records as will fit are crammed into each physical tape block.   ANSI
+	   standards limit this to 2048 bytes (the default), but you may specify
+	   more  or less.  Be advised that specifying more may prevent some sys-
+	   tems from reading the tape.	Malformed values  are  rejected  with  a
+	   nonzero exit status.
 
-     rf=v  Record format is variable-length.  In  other  words,  they  are  text
-	   files.   This is the default, and should be left alone unless you re-
+     rf=v  Record  format  is  variable-length.   In  other words, they are text
+	   files.  This is the default, and should be left alone unless you  re-
 	   ally know what you're doing.
 
-     rf=f  Record format is fixed-length.  This is usually  a  bad  choice,  and
+     rf=f  Record  format  is  fixed-length.   This is usually a bad choice, and
 	   should be reserved for binary files.  This also turns off the newline
 	   strip usually done for Unix text files.
 
-     cc=i  Carriage  control  implied  (default).  Unlike Unix text files, where
-	   records are delimited by a newline character, ANSI files do not  nor-
-	   mally  include the newline as part of the record.  Instead, a newline
-	   is automatically added to the record whenever it is sent to a  print-
+     cc=i  Carriage control implied (default).	Unlike Unix  text  files,  where
+	   records  are delimited by a newline character, ANSI files do not nor-
+	   mally include the newline as part of the record.  Instead, a  newline
+	   is  automatically added to the record whenever it is sent to a print-
 	   ing device.
 
      cc=f  Carriage control Fortran.  Each line is expected to start with a For-
-	   tran  carriage-control  character.	Ansitape  does	not insert these
-	   characters automatically, it merely marks the file  as  having  them.
-	   This  is  of limited usefulness.  (Good opportunity for another ambi-
+	   tran carriage-control character.   Ansitape	does  not  insert  these
+	   characters  automatically,  it  merely marks the file as having them.
+	   This is of limited usefulness.  (Good opportunity for  another  ambi-
 	   tious hacker.)
 
-     cc=e  Carriage control is embedded.  Carriage control characters  (if  any)
-	   are	a part of the data records.  This is usually used in the case of
+     cc=e  Carriage  control  is embedded.  Carriage control characters (if any)
+	   are a part of the data records.  This is usually used in the case  of
 	   binary data files.
+
+RECORDS, TEXT AND BINARY
+     Variable-format records (rf=v, the default) hold one text line each.  Under
+     implied carriage control (cc=i, the default) the line's terminating newline
+     is removed when the record is written and re-added when it is extracted, so
+     plain text round-trips exactly.  A final line without a terminating newline
+     becomes an ordinary record; extraction adds the newline back (the one docu-
+     mented normalization).  CRLF input keeps its carriage return.  An oversized
+     line  (longer  than  the  block  size  allows) is rejected instead of being
+     split.
+
+     Fixed-format records (rf=f) transfer data verbatim;  use  cc=e  for  binary
+     files  so no newline is added or stripped.  The block size must be a multi-
+     ple of the record size, and the final physical block is written  short,  so
+     files whose size is not a multiple of the record size are transferred loss-
+     lessly.   Text  files under cc=i remain newline-delimited on extraction, as
+     the label declares.
+
+     The circumflex character (^) is the standard variable-format block padding;
+     text records consisting entirely of circumflexes are handled correctly.
+
+     IBM variable-length records (V) are not supported:  the  format  was  never
+     correctly	implemented, so it is rejected on read and on write with a diag-
+     nostic, rather than mislabelled tapes being produced.
+
+EXIT STATUS
+     Ansitape exits zero only when the requested  operation  completed	success-
+     fully.   A  nonzero  status  reports usage errors, failed or skipped files,
+     medium errors and malformed tape images.  A failed clone removes a destina-
+     tion file that it created itself.
 
 FILES
      tape device or SIMH tape image selected by mt=, or standard input/output.
@@ -225,14 +283,29 @@ BUGS
 
      Tape errors are handled ungracefully.
 
-     Files  with  names longer than 80 characters have the name truncated.  This
-     is a limitation of the ANSI labelling standard.  If the tape is made  with-
-     out HDR3 and HDR4 labels (3 or i switch), the name is limited to 17 charac-
-     ters.
+     Files with names longer than 80 characters cannot be archived; they are re-
+     jected rather than truncated (a truncation could silently cause name colli-
+     sions).   If the tape is made without HDR3 and HDR4 labels (3 or i switch),
+     the name is limited to 17 characters.
 
-     Multi-volume  tape  sets  cannot yet be generated.  ansitape will read them
-     just fine, but it won't write them.  When	reading  a  continuation  volume
-     from a tape image, ansitape asks for the pathname of the next image.
+     Multi-volume tape sets cannot be generated automatically: there is no  end-
+     of-medium	detection  for	image  files  (a whole image is one volume), and
+     physical end-of-tape support was, by 1986	decision,  left  to  the  drive.
+     EOV-continued sets are read transparently; when reading a continuation vol-
+     ume from a tape image, ansitape asks for the pathname of the next image.
+
+     HDR3  records are written as spaces.  The OpenVMS RMS attributes they could
+     carry are not reconstructed or generated.
+
+     Physical tape devices must be configured for variable-block operation (e.g.
+     mt setblk 0 on Linux).  The application verifies the device answers a  tape
+     status  ioctl but cannot detect every misconfiguration.  Physical tape sup-
+     port is not hardware-verified.
+
+     Raw cloning from a physical device uses the read() zero-return  as  a  tape
+     mark  and	two  consecutive zeros as logical end of tape; images are copied
+     exactly.  This is a logical transfer, not a bit-level copy of the	magnetic
+     medium.
 
      Note to Systems Programmers:
 	   ansitape  uses  a  boolean  function (eot) to determine when the tape

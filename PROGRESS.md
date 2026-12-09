@@ -33,7 +33,7 @@ each significant change.
 | 7  | Physical backend (mocked/source analysis only) | DONE (MTIOCGET validation, ioctl status, shim tests; EOT/variable-block documented as limitations) |
 | 8  | Raw cloning `-b mt=src dst` (only after correctness green) | DONE (commit 2316590) |
 | 9  | Portability matrix + documentation | DONE (4 combos × clang; gcc-on-macOS = clang, noted) |
-| —  | REPORT.md | PENDING |
+| —  | REPORT.md | DONE |
 
 ## Decisions (work-order specific)
 
@@ -175,6 +175,10 @@ skipped), 8.5 (code correct: HDR1 = FIRST 17 chars; comment wrong),
   EOM preserved verbatim), c04 (same-file rejection), c05 (malformed
   source fails, partial destination removed), c06 (physical destination
   requires -w).
+- After the §14.3 SIMH container tests (b23 mismatched metadata, b24
+  explicit EOM, b25 error-flagged record, b26 truncated framing, b27
+  invalid zero-length error record): 46 passed, 0 expected failures,
+  0 failed, 0 stale across all four build flavors.
 
 ## Git commits
 
@@ -186,6 +190,12 @@ skipped), 8.5 (code correct: HDR1 = FIRST 17 chars; comment wrong),
 - `7e7b697 Secure extracted filenames and output files`
 - `d105636 Introduce explicit tape I/O result states and error propagation`
 - `1c85bce Correct fixed-length binary record handling and variable record parsing`
+- `0a6b216 Validate ANSI labels and date fields`
+- `dd3e9e7 Correct ANSI file state transitions and propagate write errors`
+- `2316590 Implement raw tape cloning`
+- `f5e18f1 Document supported tape formats and limitations`
+- `64eaa96 Add SIMH container edge case regression tests`
+- (final) `Produce engineering report` — REPORT.md + bookkeeping
 
 ## Unresolved questions / limitations
 
