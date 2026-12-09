@@ -200,6 +200,6 @@ there.  The mtio path is unchanged 1986 logic behind `#ifdef HAVE_MTIO`.
       empty; nothing pushed
 - [x] build/ untracked (.gitignore), README.md added, docs sweep, committed
       and pushed to origin (user instruction overrides the work order's
-      no-push rule for this final step)
+      no-push rule for this final step); origin/master = 2936e17
 - [x] Full round-trip suite passing on macOS (files, pipes, append, listing, error paths)
 - [ ] Validation on Linux (build + round trip) — pending, no Linux/docker on this machine

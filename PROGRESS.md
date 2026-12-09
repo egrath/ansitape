@@ -196,6 +196,10 @@ skipped), 8.5 (code correct: HDR1 = FIRST 17 chars; comment wrong),
 - `f5e18f1 Document supported tape formats and limitations`
 - `64eaa96 Add SIMH container edge case regression tests`
 - (final) `Produce engineering report` — REPORT.md + bookkeeping
+- `8f693dc Untrack build artifacts and add README`
+- `2936e17 Document clone directions in manual and examples`
+- Pushed: `23e35fd..2936e17 master -> master` on origin (user instruction;
+  the work order's no-push rule was explicitly overridden for this step)
 
 ## Unresolved questions / limitations
 

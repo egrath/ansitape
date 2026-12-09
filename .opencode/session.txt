@@ -300,3 +300,29 @@ Final state: 46 tests, 46 passing, 0 expected failures, 0 stale, in all
 four build flavors (normal, ASAN+UBSAN, EBCDIC, mocked-mtio); zero
 compiler warnings; 14 commits; nothing pushed.  REPORT.md is the
 completion deliverable.
+
+Thu 09 Dec 2026 — documentation sweep, untrack build/, push
+------------------------------------------------------------
+User request: "Document everything everywhere, merge, commit, push."
+Plan mode clarified: there were no divergent branches to merge (linear
+history, clean tree), so "merge" was treated as a documentation
+consolidation.  Decisions D22 (untrack build/ — .gitignore with build/,
+*~, .DS_Store; git rm -r --cached build; the two tracked .txt artifacts
+removed from the index) and D23 (concise README.md: overview, quick
+start, all five make test targets, usage summary, format overview,
+doc pointers).
+
+README.md written (one screen, no man-page duplication).  Man page -b
+entry and docs/examples.txt now document the full clone direction
+matrix (image/stream/device on either side; image sources byte-exact;
+device sources logical with the two-zero-mark convention; device
+destinations require -w; device->device structurally supported).
+Cross-checked README, examples, man pages, AGENTS.md, PROGRESS.md,
+REPORT.md for consistency.
+
+Commits: 8f693dc (untrack + README), 2936e17 (clone docs), 55e0404 and
+final commit (bookkeeping).  PUSHED: 23e35fd..2936e17 master -> master
+on origin (github.com/egrath/ansitape) — the user explicitly requested
+the push, overriding the work order's no-push rule for this final step.
+Final verification before push: 46/46 in all four flavors, zero
+warnings, clean tree.
