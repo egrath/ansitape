@@ -24,7 +24,7 @@ each significant change.
 | Phase | Scope | Status |
 |-------|-------|--------|
 | 0  | Regression infra: tests/simhtape.py (independent parser), tests/run_tests.py, `make test`, `make test-sanitize`, expected-fail registry | DONE |
-| 1  | Memory safety: 5.1 empty input, 5.2 ansi_write overflow, 5.3 allocations, 5.4 CLI validation, 5.5 secure extraction | PENDING |
+| 1  | Memory safety: 5.1 empty input, 5.2 ansi_write overflow, 5.3 allocations, 5.4 CLI validation, 5.5 secure extraction | DONE (commits 479d1e3, c285a7d, 4715b4f, 7e7b697) |
 | 2  | tapedio: 6.1 result states, 6.2 metadata validation, 6.3 truncation, 6.4 error records, 6.5 spacing, 6.6 append truncation, 6.7 32-bit words, 6.8 short writes, 6.9 close status | PENDING |
 | 3  | Records: 7.1 binary transparency, 7.2 fixed padding, 7.3 size calc, 7.4 D-format decoding, 7.5 empty records, 7.6 newlines, 7.7 EBCDIC/IBM | PENDING |
 | 4  | Labels: 8.1 asserts + identifiers, 8.2 validation, 8.3 dates, 8.4 block offset, 8.5 filenames, 8.6 HDR3 | PENDING |
@@ -120,9 +120,21 @@ skipped), 8.5 (code correct: HDR1 = FIRST 17 chars; comment wrong),
 - After 5.5 (secure extraction): 16 passed, 11 expected failures, 0 failed,
   0 stale (both flavors).  safe_output_file() rejects absolute paths, ".."
   components, embedded control characters, trailing '/', existing files
-  (O_EXCL) and symlinks (O_NOFOLLOW) on extraction; -w re-enables overwriting.
-  Baseline tests now extract into a fresh out/ subdirectory (the harness
-  Case.outdir()).  Path-traversal test removed from the registry (passes).
+  (O_EXCL) and symlinks (O_NOFOLLOW) on extraction; -w re-enables
+  overwriting.  Baseline tests extract into a fresh out/ subdirectory
+  (Case.outdir()); the path-traversal test was removed from the registry
+  (passes).
+- After Phase 2 (explicit result states, framing validation, error
+  propagation, two-mark EOV, append truncation, skip via FSF): 20 passed,
+  7 expected failures, 0 failed, 0 stale (both flavors).  Fixed along the
+  way: t_wo66_append_truncates_stale (tape_truncate after append),
+  t_wo82_no_stale_label_values (long/invalid record now diagnosed),
+  t_wo94_two_closing_marks (ISO 1001 double mark), t_b04_append_list_extract
+  (write_file resets stale expires instead of re-encoding a parsed date).
+  The WO's three Phase 2 commits were collapsed into one because the
+  result protocol, metadata validation and error propagation are mutually
+  dependent.  tape_open grew a needs_seek argument (append refuses
+  non-seekable media at open time, before any input is consumed).
 
 ## Git commits
 

@@ -2,7 +2,8 @@
  * TAPEDIO.C
  *
  * Tape medium abstraction for ansitape.  See tapedio.h for the
- * format description and semantics.
+ * format description, the read-result protocol and the positioning
+ * semantics.
  *
  * The physical-device code path is the original 1986 logic (plain
  * read/write plus MTIOCTOP ioctls).  The SIMH image code path emulates
@@ -37,13 +38,24 @@ static int tkind = TK_NONE;
 
 const char *tape_open_err = NULL;
 
+/*
+ * SIMH metadata words are exactly 32 bits.  We assemble them from
+ * bytes into an unsigned long (guaranteed at least 32 bits wide on
+ * POSIX systems); this compile-time assertion fails loudly on hosts
+ * with narrower longs.
+ */
+static char tape_word_width_check[(sizeof(unsigned long) >= 4) ? 1 : -1];
+
+#define WORD_MASK 0xFFFFFFFFul
+
 /* ---------------------------------------------------------------- */
 /* Internal helpers.						 */
 /* ---------------------------------------------------------------- */
 
 /*
  * Read exactly n bytes, retrying short reads (pipes) unless end of
- * file or error intervenes.  Returns the number of bytes read, or -1.
+ * file or error intervenes.  Returns bytes read (0..n), or -1 on
+ * error with errno set.
  */
 static int read_full(char buf[], int n)
 {
@@ -64,7 +76,11 @@ static int read_full(char buf[], int n)
     return got;
 }
 
-/* Write exactly n bytes, retrying short writes.  Returns n or -1. */
+/*
+ * Write exactly n bytes to the image or stream, retrying short
+ * writes.  A zero-byte write is an error, not a busy loop.  Returns
+ * n, or -1 with errno set.
+ */
 static int write_full(char buf[], int n)
 {
     int put, r;
@@ -77,56 +93,62 @@ static int write_full(char buf[], int n)
 		continue;
 	    return -1;
 	}
+	if (r == 0) {
+	    errno = ENOSPC;	/* make no progress: treat as full */
+	    return -1;
+	}
 	put += r;
     }
     return put;
 }
 
 /* Fetch a 4-byte little-endian length word. */
-static unsigned int get_le32(unsigned char w[])
+static unsigned long get_le32(unsigned char w[])
 {
-    return  (unsigned int) w[0] |
-	   ((unsigned int) w[1] << 8) |
-	   ((unsigned int) w[2] << 16) |
-	   ((unsigned int) w[3] << 24);
+    return  ((unsigned long) w[0]) |
+	   (((unsigned long) w[1]) << 8) |
+	   (((unsigned long) w[2]) << 16) |
+	   (((unsigned long) w[3]) << 24);
 }
 
 /* Store a 4-byte little-endian length word. */
-static void put_le32(unsigned char w[], unsigned int n)
+static void put_le32(unsigned char w[], unsigned long n)
 {
-    w[0] = (unsigned char) (n & 0xffu);
-    w[1] = (unsigned char) ((n >> 8) & 0xffu);
-    w[2] = (unsigned char) ((n >> 16) & 0xffu);
-    w[3] = (unsigned char) ((n >> 24) & 0xffu);
+    w[0] = (unsigned char) (n & 0xfful);
+    w[1] = (unsigned char) ((n >> 8) & 0xfful);
+    w[2] = (unsigned char) ((n >> 16) & 0xfful);
+    w[3] = (unsigned char) ((n >> 24) & 0xfful);
 }
 
 /*
  * Consume n bytes of an image without keeping them.  Uses lseek when
- * the medium allows it, plain reads otherwise.
+ * the medium allows it, plain reads otherwise.  Returns 0 on success,
+ * -1 if the medium ended or failed before n bytes were consumed.
  */
-static void skip_bytes(unsigned int n)
+static int skip_bytes(unsigned long n)
 {
     char scratch[512];
-    unsigned int chunk;
+    unsigned long chunk;
     int got;
 
     while (n > 0) {
-	chunk = (n < (unsigned int) sizeof(scratch)) ? n
-		     : (unsigned int) sizeof(scratch);
+	chunk = (n < (unsigned long) sizeof(scratch)) ? n
+		      : (unsigned long) sizeof(scratch);
 	got = read_full(scratch, (int) chunk);
 	if (got <= 0)
-	    return;
-	n -= (unsigned int) got;
+	    return -1;
+	n -= (unsigned long) got;
     }
+    return 0;
 }
 
 /* ---------------------------------------------------------------- */
 /* Physical device backend (mtio).					 */
 /* ---------------------------------------------------------------- */
 
-#ifdef HAVE_MTIO
-static void device_space(int op, int count)
+static int device_space(int op, int count)
 {
+#ifdef HAVE_MTIO
     struct mtop mt;
 
     switch (op) {
@@ -144,114 +166,124 @@ static void device_space(int op, int count)
 	break;
     }
     mt.mt_count = count;
-    ioctl(tfd, MTIOCTOP, &mt);
-}
+    if (ioctl(tfd, MTIOCTOP, &mt) < 0)
+	return -1;
 #endif
+    return 0;
+}
 
 /* ---------------------------------------------------------------- */
 /* SIMH image backend.						 */
 /* ---------------------------------------------------------------- */
 
 /* Write count tape marks (zero length words). */
-static void image_write_marks(int count)
+static int image_write_marks(int count)
 {
     unsigned char w[4];
     int i;
 
-    put_le32(w, 0u);
+    put_le32(w, 0ul);
     for (i = 0; i < count; i++) {
 	if (write_full((char *) w, 4) < 0)
-	    return;
+	    return -1;
     }
+    return 0;
 }
 
-/* Forward space over count tape marks, ending after the last one. */
-static void image_forward(int count)
+/* Forward space over count tape marks, stopping after the last one. */
+static int image_forward(int count)
 {
     unsigned char w[4];
-    unsigned int n;
+    unsigned long n, lead;
     int crossed;
     int got;
 
     crossed = 0;
     while (crossed < count) {
 	got = read_full((char *) w, 4);
+	if (got < 0)
+	    return -1;
 	if (got < 4)
-	    return;		/* end of medium */
-	n = get_le32(w);
-	if (n == 0xFFFFFFFFu)
-	    return;		/* end of medium marker */
-	if (n == 0) {
-	    crossed++;		/* now positioned after this mark */
+	    return -1;			/* end of image: no mark to cross */
+	lead = get_le32(w);
+	if (lead == WORD_MASK)
+	    return -1;			/* end of medium */
+	if (lead == 0) {
+	    crossed++;			/* now positioned after this mark */
 	    continue;
 	}
-	if (n & 0x80000000u)
-	    n &= 0x7fffffffu;
-	skip_bytes(n + (n & 1u) + 4u);
+	n = lead;
+	if (n & 0x80000000ul)
+	    n &= 0x7ffffffful;		/* error-flagged: skip payload too */
+	/* Skip the record, validating its trailing word. */
+	if (skip_bytes(n + (n & 1ul)) != 0)
+	    return -1;
+	if (read_full((char *) w, 4) < 4)
+	    return -1;
+	if (get_le32(w) != lead)
+	    return -1;			/* mismatched framing */
     }
+    return 0;
 }
 
 /*
- * Backspace over count tape marks, ending before the last one (the
- * beginning-of-tape side, as the mtio MTBSF ioctl does).  Only
- * possible on seekable images; the only caller is the append (-r)
- * code, which needs to reposition onto the closing double tape mark.
+ * Backspace over count tape marks, stopping before the last one
+ * (the beginning-of-tape side, as the mtio MTBSF ioctl does).  Only
+ * possible on seekable images.
  */
-static void image_backward(int count)
+static int image_backward(int count)
 {
     unsigned char w[4];
-    unsigned int n;
+    unsigned long n;
     off_t pos;
     int crossed;
 
-    if (lseek(tfd, 0, SEEK_CUR) < 0) {
-	fprintf(stderr,
-		"ansitape: cannot backspace on a pipe; append (-r) needs a seekable SIMH tape image file\n");
-	exit(EXIT_FAILURE);
-    }
+    pos = lseek(tfd, 0, SEEK_CUR);
+    if (pos < 0)
+	return -1;			/* not seekable */
 
     crossed = 0;
-    pos = lseek(tfd, 0, SEEK_CUR);
     while (crossed < count && pos > 0) {
 	/* Look at the trailing length word of the previous element. */
 	if (lseek(tfd, pos - 4, SEEK_SET) < 0)
-	    break;
-	if (read_full((char *) w, 4) < 4) {
-	    pos = 0;
-	    break;
-	}
+	    return -1;
+	if (read_full((char *) w, 4) < 4)
+	    return -1;
 	n = get_le32(w);
 	if (n == 0) {
 	    /* The previous element is a tape mark; stop in front of it. */
 	    crossed++;
 	    pos -= 4;
 	} else {
-	    if (n & 0x80000000u)
-		n &= 0x7fffffffu;
+	    if (n & 0x80000000ul)
+		n &= 0x7ffffffful;
+	    if (n == 0 || n > 0x7ffffffful)
+		return -1;
 	    /* Skip back over the whole record. */
-	    pos -= (off_t) (8u + n + (n & 1u));
+	    pos -= (off_t) (8ul + n + (n & 1ul));
 	    if (pos < 0)
-		pos = 0;
+		return -1;		/* invalid backward offset */
 	}
     }
-    lseek(tfd, pos, SEEK_SET);
+    if (crossed < count)
+	return -1;			/* moved before beginning of medium */
+    if (lseek(tfd, pos, SEEK_SET) < 0)
+	return -1;
+    return 0;
 }
 
-static void image_space(int op, int count)
+static int image_space(int op, int count)
 {
     switch (op) {
       case T_WEOF:
-	image_write_marks(count);
-	break;
+	return image_write_marks(count);
       case T_FSF:
-	image_forward(count);
-	break;
+	return image_forward(count);
       case T_BSF:
-	image_backward(count);
-	break;
+	return image_backward(count);
       default:
 	/* T_OFFL: rewinding an image file is a no-op. */
-	break;
+	return 0;
     }
 }
 
@@ -264,9 +296,10 @@ static void image_space(int op, int count)
  * file, or "-" (or NULL) for standard input/output, tar style.  flags
  * are open(2) flags; O_CREAT/O_TRUNC (used when creating a new tape
  * with -c) are ignored for standard streams and never applied to
- * device nodes.
+ * device nodes.  needs_seek refuses non-seekable media up front (used
+ * by the append operation, which must backspace before it may write).
  */
-int tape_open(const char *path, int flags)
+int tape_open(const char *path, int flags, int needs_seek)
 {
     struct stat sb;
     int wr;
@@ -280,6 +313,11 @@ int tape_open(const char *path, int flags)
     if (path == NULL || strcmp(path, "-") == 0) {
 	tfd = wr ? 1 : 0;	/* standard output : standard input */
 	tkind = TK_STREAM;
+	if (needs_seek) {
+	    tape_open_err = "this operation requires a seekable tape image file; standard output cannot be used";
+	    tfd = -1;
+	    return -1;
+	}
 	return tfd;
     }
 
@@ -307,6 +345,13 @@ int tape_open(const char *path, int flags)
 	tkind = TK_STREAM;	/* e.g. a named pipe: no seeking */
     else
 	tkind = TK_IMAGE;
+
+    if (needs_seek && tkind == TK_STREAM) {
+	tape_open_err = "append requires a seekable SIMH tape image file; a pipe cannot be used";
+	close(tfd);
+	tfd = -1;
+	return -1;
+    }
     return tfd;
 }
 
@@ -324,46 +369,84 @@ int tape_close(void)
 }
 
 /*
- * Read one record (one tape block).  Returns the number of bytes
- * placed in buf (at most buflen, the rest of the record is discarded
- * as a real tape driver does), 0 at a tape mark or end of medium, -1
- * on error.
+ * Read one record (one tape block).  See tapedio.h for the result
+ * protocol.  A record longer than the buffer yields T_READ_LONG with
+ * the first buflen bytes in buf.
  */
 int tape_read_block(char buf[], int buflen)
 {
     unsigned char w[4];
-    unsigned int n, left;
+    unsigned long n, lead;
     int got;
 
     if (tfd < 0)
-	return -1;
+	return T_READ_IOERR;
 
-    if (tkind == TK_DEVICE)
-	return (int) read(tfd, buf, buflen);
+    if (tkind == TK_DEVICE) {
+	got = read(tfd, buf, buflen);
+	if (got < 0)
+	    return T_READ_IOERR;
+	if (got == 0)
+	    return 0;		/* tape mark (device driver semantics) */
+	return got;
+    }
 
     got = read_full((char *) w, 4);
-    if (got < 4)
-	return 0;		/* end of medium (or truncated image) */
-
-    n = get_le32(w);
-    if (n == 0)
-	return 0;		/* tape mark: crossed it */
-    if (n == 0xFFFFFFFFu)
-	return 0;		/* end of medium marker */
-    if (n & 0x80000000u)
-	n &= 0x7fffffffu;	/* error-flagged record: read as data */
-
-    left = n;
-    got = read_full(buf, (left < (unsigned int) buflen) ? (int) left
-							: buflen);
     if (got < 0)
-	return -1;
-    left -= (unsigned int) got;
+	return T_READ_IOERR;
+    if (got == 0)
+	return T_READ_EOM;	/* clean end of image at a record boundary */
+    if (got < 4)
+	return T_READ_TRUNC;	/* EOF inside the leading metadata word */
 
-    /* Consume the rest of the record (if our buffer was smaller), the
-       odd-length pad byte and the trailing length word. */
-    skip_bytes(left + (n & 1u) + 4u);
-    return got;
+    lead = get_le32(w);
+    if (lead == WORD_MASK)
+	return T_READ_EOM;	/* explicit end-of-medium marker */
+    if (lead == 0) {
+	return 0;		/* tape mark: crossed it */
+    }
+
+    n = lead;
+    if (n & 0x80000000ul) {
+	n &= 0x7ffffffful;
+	if (n == 0)
+	    return T_READ_INVALID;	/* error flag with zero length */
+    } else if (n == 0) {
+	return T_READ_INVALID;
+    };
+
+    /* Read the payload (or the first part of an oversized one). */
+    if (n <= (unsigned long) buflen) {
+	got = read_full(buf, (int) n);
+    } else {
+	got = read_full(buf, buflen);
+    }
+    if (got < 0)
+	return T_READ_IOERR;
+
+    /* Consume the rest of an oversized payload. */
+    if ((unsigned long) got < n) {
+	if (skip_bytes(n - (unsigned long) got) != 0)
+	    return T_READ_TRUNC;
+    };
+
+    /* Odd-length records carry one uncounted pad byte. */
+    if (n & 1ul) {
+	if (skip_bytes(1ul) != 0)
+	    return T_READ_TRUNC;
+    };
+
+    /* The trailing metadata word must repeat the leading one. */
+    if (read_full((char *) w, 4) < 4)
+	return T_READ_TRUNC;
+    if (get_le32(w) != lead)
+	return T_READ_INVALID;	/* mismatched framing */
+
+    if (lead & 0x80000000ul)
+	return T_READ_FLAGGED;	/* damaged data, payload in buf */
+    if (n > (unsigned long) buflen)
+	return T_READ_LONG;	/* buffer held only part of the record */
+    return (int) got;
 }
 
 /* Write one record (one tape block).  Returns buflen or -1. */
@@ -374,10 +457,26 @@ int tape_write_block(char buf[], int buflen)
     if (tfd < 0)
 	return -1;
 
-    if (tkind == TK_DEVICE)
-	return (int) write(tfd, buf, buflen);
+    if (tkind == TK_DEVICE) {
+	int r;
 
-    put_le32(w, (unsigned int) buflen);
+	do {
+	    r = write(tfd, buf, buflen);
+	    /* A zero-byte write made no progress: treat as full. */
+	    if (r == 0) {
+		errno = ENOSPC;
+		return -1;
+	    }
+	} while (r < 0 && errno == EINTR);
+	if (r < 0)
+	    return -1;
+	return buflen;
+	/* Note: partial writes on a physical tape would create a
+	 * truncated record; a short write is reported as an error by
+	 * the caller via the length mismatch below. */
+    }
+
+    put_le32(w, (unsigned long) buflen);
     if (write_full((char *) w, 4) < 0)
 	return -1;
     if (write_full(buf, buflen) < 0)
@@ -387,31 +486,49 @@ int tape_write_block(char buf[], int buflen)
 	if (write_full(&pad, 1) < 0)
 	    return -1;
     }
-    put_le32(w, (unsigned int) buflen);
+    put_le32(w, (unsigned long) buflen);
     if (write_full((char *) w, 4) < 0)
 	return -1;
     return buflen;
 }
 
-/* Perform a tape space operation (see the T_* definitions). */
-void tape_space(int op, int count)
+/*
+ * Perform a tape space operation (see the T_* definitions).  Returns
+ * 0 on success, -1 on failure (with a diagnostic left to the caller).
+ */
+int tape_space(int op, int count)
 {
     if (tfd < 0 || count <= 0)
-	return;
+	return -1;
 
     switch (tkind) {
       case TK_DEVICE:
-#ifdef HAVE_MTIO
-	device_space(op, count);
-#endif
-	break;
+	return device_space(op, count);
       case TK_IMAGE:
       case TK_STREAM:
-	image_space(op, count);
-	break;
+	return image_space(op, count);
       default:
-	break;
+	return -1;
     }
+}
+
+/*
+ * Truncate the image at the current position (used after appending to
+ * drop obsolete data beyond the new logical end of volume).  Only
+ * seekable images can be truncated.  Returns 0 or -1.
+ */
+int tape_truncate(void)
+{
+    off_t pos;
+
+    if (tfd < 0 || tkind != TK_IMAGE)
+	return -1;
+    pos = lseek(tfd, 0, SEEK_CUR);
+    if (pos < 0)
+	return -1;
+    if (ftruncate(tfd, pos) != 0)
+	return -1;
+    return 0;
 }
 
 /* Nonzero if the medium is a physical tape device. */

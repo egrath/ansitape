@@ -42,13 +42,8 @@ EXPECTED_FAILS = {
     "t_wo75_empty_record_cc_e": "WO 7.5 empty logical record ends extraction under cc=e",
     "t_wo75_empty_record_cc_f": "WO 7.5 empty logical record ends extraction under cc=f",
     "t_wo83_historical_date": "WO 8.3 pre-2000 mtime corrupts label date fields",
-    "t_wo66_append_truncates_stale": "WO 6.6 append must truncate obsolete trailing data",
     "t_wo55_no_overwrite": "WO 5.5 extraction must refuse existing files without -w",
-    "t_wo82_no_stale_label_values": "WO 8.2 malformed HDR2 must fail explicitly",
     "t_wo93_decline_advances": "WO 9.3 declining extraction must advance to next file",
-    "t_wo94_two_closing_marks": "WO 9.4 logical EOV is exactly two tape marks",
-    "t_b04_append_list_extract": ("WO 8.3 append re-encodes stale encoded dates as "
-                                  "timestamps, shifting HDR1 fields"),
 }
 
 

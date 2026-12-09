@@ -507,7 +507,7 @@ int main(int argc, char *argv[])
     if (tapename == NULL)
 	tapename = "-";
 
-    tcb.fd = tape_open(tapename, tflags);
+    tcb.fd = tape_open(tapename, tflags, func == WRITE);
     if (tcb.fd < 0) {
         fprintf(stderr, "tape=%s\n", tape_display_name());
 	if (tape_open_err != NULL)
@@ -620,7 +620,14 @@ void write_volume_set(void)
 
     for (j = 0; j < main_file_count; j++)
 	write_file(main_file_list[j]);
-    tape_space(T_WEOF, 2);
+    /* Logical end of volume: the trailer labels' tape mark plus one
+     * more (ISO 1001 double mark).  A volume with no file sections
+     * gets both closing marks itself. */
+    tape_space(T_WEOF, tcb.file_count > 0 ? 1 : 2);
+    if (func == WRITE && tape_truncate() != 0) {
+	fprintf(stderr, "could not truncate obsolete data beyond end of volume\n");
+	tape_errors++;
+    };
 }
 
 /*
@@ -674,6 +681,7 @@ int write_file(char *fn)
     fstat(fileno(fp), &sb);
     disk_file = (errno == 0) && (sb.st_mode & S_IFMT) == S_IFREG;
     tcb.created = sb.st_mtime;
+    tcb.expires = 0;		/* don't re-encode a stale parsed date */
 
     if (!flag_rs && disk_file && main_rec_format == REC_VARIABLE) {
 	if (sb.st_size < READMAX || main_rec_size == 0) {
@@ -1083,10 +1091,13 @@ retry:
 
     if (tcb.buffer && tcb.open) {
 	if (tcb.char_count <= tcb.next) {
+	    int r;
+
+	    r = read_tape(tcb.buffer, tcb.blk_size);
+	    if (r <= 0)
+		goto do_eof;	/* tape mark, EOM or diagnosed error */
 	    tcb.next = 0;
-	    tcb.char_count = read_tape(tcb.buffer, tcb.blk_size);
-	    if (tcb.char_count <= 0)
-		goto do_eof;
+	    tcb.char_count = r;
 	};
 	return (unsigned char) tcb.buffer[tcb.next++];
     };
@@ -1205,7 +1216,10 @@ int ansi_close(void)
 	    tcb.next = tcb.blk_offset;
 	    tcb.blk_count++;
 	};
-	tape_space(T_WEOF, 1);
+	if (tape_space(T_WEOF, 1) != 0) {
+	    fprintf(stderr, "error writing tape mark after data\n");
+	    tape_errors++;
+	};
 	make_labels(END_OF_FILE);
 	write_labels();
 	goto closed;
@@ -1280,7 +1294,8 @@ void next_volume(void)
 	strcpy(newname, buf);
 	tapename = newname;
 	tcb.fd = tape_open(tapename, (tcb.rw_mode == FWRITE) ? O_RDWR
-							     : O_RDONLY);
+							     : O_RDONLY,
+			   tcb.rw_mode == FWRITE);
 	if (tcb.fd < 0) {
 	    fprintf(stderr, "tape=%s\n", tape_display_name());
 	    perror("can't open tape");
@@ -1334,7 +1349,10 @@ void init_tape(void)
 
     fillnull(scratch, ' ', sizeof(vol1));
     upstring(scratch, (char *) &vol1, sizeof(vol1));
-    write_tape((char *) &vol1, sizeof(vol1));
+    if (write_tape((char *) &vol1, sizeof(vol1)) < 0) {
+	fprintf(stderr, "error writing volume label\n");
+	tape_errors++;
+    };
 
     tcb.reel_count++;
     tcb.file_count = 0;
@@ -1523,15 +1541,27 @@ int write_labels(void)
     upstring((char *) &hdr3, (char *) &hdr3, sizeof(hdr3));
     upstring((char *) &hdr4, (char *) &hdr4, sizeof(hdr4));
 
-    write_tape((char *) &hdr1, sizeof(hdr1));
-    write_tape((char *) &hdr2, sizeof(hdr2));
-
-    if (!tcb.ibm_format && tcb.ansi_level >= 3 && !no_hdr3) {
-	write_tape((char *) &hdr3, sizeof(hdr3));
-	write_tape((char *) &hdr4, sizeof(hdr4));
+    if (write_tape((char *) &hdr1, sizeof(hdr1)) < 0 ||
+	write_tape((char *) &hdr2, sizeof(hdr2)) < 0) {
+	fprintf(stderr, "error writing file header labels\n");
+	tape_errors++;
+	return -1;
     };
 
-    tape_space(T_WEOF, 1);
+    if (!tcb.ibm_format && tcb.ansi_level >= 3 && !no_hdr3) {
+	if (write_tape((char *) &hdr3, sizeof(hdr3)) < 0 ||
+	    write_tape((char *) &hdr4, sizeof(hdr4)) < 0) {
+	    fprintf(stderr, "error writing file header labels\n");
+	    tape_errors++;
+	    return -1;
+	};
+    };
+
+    if (tape_space(T_WEOF, 1) != 0) {
+	fprintf(stderr, "error writing tape mark after labels\n");
+	tape_errors++;
+	return -1;
+    };
     return 0;
 }
 
@@ -1550,7 +1580,9 @@ int read_labels(void)
 
     memset(&label_record, 0, sizeof(label_record));
     l = read_tape((char *) &label_record, sizeof(label_record));
-    if (l == 0)
+    if (l <= 0)
+	/* tape mark, end of medium, or an error already diagnosed by
+	 * read_tape: no more labels here. */
 	return END_OF_SET;
 
     for (label_type = 1; label_type <= 4; label_type++)
@@ -1560,7 +1592,7 @@ int read_labels(void)
     if (label_type > 4)
 	label_type = UNKNOWN_LABEL;
 
-    for (; l; memset(&label_record, 0, sizeof(label_record)),
+    for (; l > 0; memset(&label_record, 0, sizeof(label_record)),
 		 l = read_tape((char *) &label_record,
 			       sizeof(label_record))) {
 	if (label_type == UNKNOWN_LABEL ||
@@ -1625,8 +1657,11 @@ int write_tape(char buffer[], int buflen)
 
 
 /*
- * Read a block from the tape drive.  If the tape should be operated as
- * an EBCDIC device, do the conversion.
+ * Read a block from the tape medium.  Returns the tape_read_block
+ * result: positive = data length, 0 = tape mark, negative = T_READ_*
+ * condition.  Every error condition is diagnosed here exactly once
+ * and counted, so callers only branch on the result.  If the tape
+ * should be operated as an EBCDIC device, do the conversion.
  */
 
 int read_tape(char buffer[], int buflen)
@@ -1634,14 +1669,39 @@ int read_tape(char buffer[], int buflen)
     int 	    inlen;
 
     inlen = tape_read_block(buffer, buflen);
-    if (verbose > 1) {
-       if (inlen == 0) {
-          fprintf(stderr, "Read EOF\n");
-       } else if (inlen >= 0) {
-          fprintf(stderr, "Read %d bytes.\n", inlen);
-       } else {
-          fprintf(stderr, "I/O error. ERR=%s\n", strerror(errno));
-       }
+    switch (inlen) {
+      case 0:
+	if (verbose > 1)
+	    fprintf(stderr, "Read tape mark\n");
+	break;
+      case T_READ_EOM:
+	if (verbose > 1)
+	    fprintf(stderr, "Read end of medium\n");
+	break;
+      case T_READ_IOERR:
+	fprintf(stderr, "I/O error reading tape: %s\n", strerror(errno));
+	tape_errors++;
+	break;
+      case T_READ_INVALID:
+	fprintf(stderr, "malformed tape image (bad record metadata)\n");
+	tape_errors++;
+	break;
+      case T_READ_TRUNC:
+	fprintf(stderr, "truncated tape image (EOF inside a record)\n");
+	tape_errors++;
+	break;
+      case T_READ_LONG:
+	fprintf(stderr, "tape record longer than %d byte buffer\n", buflen);
+	tape_errors++;
+	break;
+      case T_READ_FLAGGED:
+	fprintf(stderr, "error-flagged tape record (damaged data)\n");
+	tape_errors++;
+	break;
+      default:
+	if (verbose > 1)
+	    fprintf(stderr, "Read %d bytes.\n", inlen);
+	break;
     }
 #ifdef EBCDIC
     if (tcb.ebcdic && inlen > 0)
@@ -1653,26 +1713,17 @@ int read_tape(char buffer[], int buflen)
 
 
 /*
- * Skip past some number of files on a tape drive. This isn't really
- * needed on anything but streaming drives.
+ * Skip past some number of files on the tape.  The backend positions
+ * us on the end-of-tape side of the file mark following the data we
+ * want to skip.
  */
 
 void skip_past_marks(int count)
 {
-    int 	    i;
-    static char     ignore[20];
-
-    if (count > 1) {
-	tape_space(T_FSF, count);
-	return;
+    if (tape_space(T_FSF, count) != 0) {
+	fprintf(stderr, "could not forward space over %d file mark(s)\n", count);
+	tape_errors++;
     };
-
-    for (i = 0; i < 6; i++) {
-	if (tape_read_block(ignore, 20) == 0)
-	    return;
-    };
-
-    tape_space(T_FSF, 1);
 }
 
 
