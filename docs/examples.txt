@@ -147,8 +147,11 @@ Clone an image onto a physical tape (deliberate overwrite: -w):
 
     ansitape -bw mt=master.tap /dev/st0
 
-Cloning a file onto itself is rejected; a failed clone removes a
-destination file it created itself.
+Cloning works with any medium on either side - image files, streams,
+or physical devices (physical: logical transfer from a device source,
+byte-exact from images; device destinations need -w).  Cloning a file
+onto itself is rejected; a failed clone removes a destination file it
+created itself.
 
 
 

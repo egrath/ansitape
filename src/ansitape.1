@@ -140,9 +140,13 @@ first filename argument:
 .sp
 	ansitape -b mt=- dst.tap            \fI(clone from stdin)\fR
 .sp
-Record boundaries, lengths, contents, tape marks, consecutive marks
-and error-flag indicators are preserved; for image sources the copy
-is byte-for-byte exact.  A physical destination tape requires
+Cloning works with any media on either side: tape images, standard
+input/output streams, and (where supported) physical tape devices.
+Image sources copy byte-for-byte exactly, including non-ANSI tapes,
+consecutive tape marks, error-flagged records and end-of-medium
+markers.  Physical device sources are a logical transfer: read()
+returning zero counts as a tape mark, two consecutive zeros as logical
+end of tape.  A physical destination requires
 .BR w .
 A failed clone removes a destination file it created itself.
 .TP 6
