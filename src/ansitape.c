@@ -75,6 +75,7 @@
 #define EXTRACT 	2
 #define WRITE		3
 #define CREATE		4
+#define CLONE		5
 
 
 #define makelower(c)	( isupper(c) ? tolower(c) : c)
@@ -301,6 +302,16 @@ int main(int argc, char *argv[])
 		func_seen = TRUE;
 		break;
 
+		/* Raw tape cloning (no label interpretation). */
+              case 'b':
+		if (func_seen && func != CLONE) {
+		    fprintf(stderr, "conflicting operations\n");
+		    opt_errors++;
+		};
+		func = CLONE;
+		func_seen = TRUE;
+		break;
+
               case 'r':
 		if (func_seen && func != CREATE && func != WRITE) {
 		    fprintf(stderr, "conflicting operations\n");
@@ -469,7 +480,7 @@ int main(int argc, char *argv[])
 
     /* Cross-validate sizes (before opening any tape: the create path
      * opens with O_TRUNC). */
-    if (main_rec_size > main_blk_size) {
+    if (func != CLONE && main_rec_size > main_blk_size) {
 	fprintf(stderr,
 		"record size (%d) exceeds block size (%d)\n",
 		main_rec_size, main_blk_size);
@@ -506,6 +517,22 @@ int main(int argc, char *argv[])
     if (tapename == NULL)
 	tapename = "-";
 
+    if (func == CLONE) {
+	/* Raw cloning manages its own media; the destination is the
+	 * first filename argument. */
+	if (main_file_count < 1) {
+	    fprintf(stderr, "usage: ansitape -b [mt=<source>] <destination>\n");
+	    exit(EXIT_FAILURE);
+	};
+	if (flag_stdio) {
+	    fprintf(stderr, "-b cannot be combined with -f\n");
+	    exit(EXIT_FAILURE);
+	};
+	if (tape_clone(tapename, main_file_list[0], flag_overwrite) != 0)
+	    exit(EXIT_FAILURE);
+	exit(EXIT_SUCCESS);
+    };
+
     tcb.fd = tape_open(tapename, tflags, func == WRITE);
     if (tcb.fd < 0) {
         fprintf(stderr, "tape=%s\n", tape_display_name());
@@ -531,7 +558,7 @@ int main(int argc, char *argv[])
 	break;
 
       default:
-        fprintf(stderr, "specify one of -t, -x, -c, -r\n");
+        fprintf(stderr, "specify one of -t, -x, -c, -r, -b\n");
 	exit(EXIT_FAILURE);
     };
     if (tape_close() != 0)

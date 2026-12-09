@@ -168,6 +168,13 @@ skipped), 8.5 (code correct: HDR1 = FIRST 17 chars; comment wrong),
   continuation fails), b20 (unwritable output dir), b21 (broken pipe
   fails).  Device tests: b05 now also covers the shim build where
   /dev/null must fail MTIOCGET validation.
+- After Phase 8 (raw cloning, `-b mt=src dst`): 41 passed, 0 expected
+  failures, 0 failed, 0 stale across all four flavors.  Tests: c01
+  (image→image byte-identical), c02 (stream in and out), c03 (non-ANSI
+  image with binary payload, consecutive marks, error-flagged record and
+  EOM preserved verbatim), c04 (same-file rejection), c05 (malformed
+  source fails, partial destination removed), c06 (physical destination
+  requires -w).
 
 ## Git commits
 

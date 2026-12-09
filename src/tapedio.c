@@ -41,10 +41,10 @@ const char *tape_open_err = NULL;
 /*
  * SIMH metadata words are exactly 32 bits.  We assemble them from
  * bytes into an unsigned long (guaranteed at least 32 bits wide on
- * POSIX systems); this compile-time assertion fails loudly on hosts
- * with narrower longs.
+ * POSIX systems); this declaration fails to compile on hosts with
+ * narrower longs.
  */
-static char tape_word_width_check[(sizeof(unsigned long) >= 4) ? 1 : -1];
+extern char tape_word_width_check[(sizeof(unsigned long) >= 4) ? 1 : -1];
 
 #define WORD_MASK 0xFFFFFFFFul
 
@@ -53,56 +53,8 @@ static char tape_word_width_check[(sizeof(unsigned long) >= 4) ? 1 : -1];
 /* ---------------------------------------------------------------- */
 
 /*
- * Read exactly n bytes, retrying short reads (pipes) unless end of
- * file or error intervenes.  Returns bytes read (0..n), or -1 on
- * error with errno set.
+ * Fetch a 4-byte little-endian length word from an open medium.
  */
-static int read_full(char buf[], int n)
-{
-    int got, r;
-
-    got = 0;
-    while (got < n) {
-	r = read(tfd, buf + got, n - got);
-	if (r < 0) {
-	    if (errno == EINTR)
-		continue;
-	    return -1;
-	}
-	if (r == 0)
-	    break;
-	got += r;
-    }
-    return got;
-}
-
-/*
- * Write exactly n bytes to the image or stream, retrying short
- * writes.  A zero-byte write is an error, not a busy loop.  Returns
- * n, or -1 with errno set.
- */
-static int write_full(char buf[], int n)
-{
-    int put, r;
-
-    put = 0;
-    while (put < n) {
-	r = write(tfd, buf + put, n - put);
-	if (r < 0) {
-	    if (errno == EINTR)
-		continue;
-	    return -1;
-	}
-	if (r == 0) {
-	    errno = ENOSPC;	/* make no progress: treat as full */
-	    return -1;
-	}
-	put += r;
-    }
-    return put;
-}
-
-/* Fetch a 4-byte little-endian length word. */
 static unsigned long get_le32(unsigned char w[])
 {
     return  ((unsigned long) w[0]) |
@@ -119,6 +71,60 @@ static void put_le32(unsigned char w[], unsigned long n)
     w[2] = (unsigned char) ((n >> 16) & 0xfful);
     w[3] = (unsigned char) ((n >> 24) & 0xfful);
 }
+
+/*
+ * Read exactly n bytes from fd, retrying short reads (pipes) unless
+ * end of file or error intervenes.  Returns bytes read (0..n), or -1
+ * on error with errno set.
+ */
+static int read_fd_full(int fd, char buf[], int n)
+{
+    int got, r;
+
+    got = 0;
+    while (got < n) {
+	r = read(fd, buf + got, n - got);
+	if (r < 0) {
+	    if (errno == EINTR)
+		continue;
+	    return -1;
+	}
+	if (r == 0)
+	    break;
+	got += r;
+    }
+    return got;
+}
+
+#define read_full(buf, n) read_fd_full(tfd, (buf), (n))
+
+/*
+ * Write exactly n bytes to fd, retrying short writes.  A zero-byte
+ * write is an error, not a busy loop.  Returns n, or -1 with errno
+ * set.
+ */
+static int write_fd_full(int fd, char buf[], int n)
+{
+    int put, r;
+
+    put = 0;
+    while (put < n) {
+	r = write(fd, buf + put, n - put);
+	if (r < 0) {
+	    if (errno == EINTR)
+		continue;
+	    return -1;
+	}
+	if (r == 0) {
+	    errno = ENOSPC;	/* make no progress: treat as full */
+	    return -1;
+	}
+	put += r;
+    }
+    return put;
+}
+
+#define write_full(buf, n) write_fd_full(tfd, (buf), (n))
 
 /*
  * Consume n bytes of an image without keeping them.  Uses lseek when
@@ -146,9 +152,9 @@ static int skip_bytes(unsigned long n)
 /* Physical device backend (mtio).					 */
 /* ---------------------------------------------------------------- */
 
+#ifdef HAVE_MTIO
 static int device_space(int op, int count)
 {
-#ifdef HAVE_MTIO
     struct mtop mt;
 
     switch (op) {
@@ -168,9 +174,9 @@ static int device_space(int op, int count)
     mt.mt_count = count;
     if (ioctl(tfd, MTIOCTOP, &mt) < 0)
 	return -1;
-#endif
     return 0;
 }
+#endif
 
 /* ---------------------------------------------------------------- */
 /* SIMH image backend.						 */
@@ -519,7 +525,11 @@ int tape_space(int op, int count)
 
     switch (tkind) {
       case TK_DEVICE:
+#ifdef HAVE_MTIO
 	return device_space(op, count);
+#else
+	return -1;
+#endif
       case TK_IMAGE:
       case TK_STREAM:
 	return image_space(op, count);
@@ -551,4 +561,248 @@ int tape_truncate(void)
 int tape_is_device(void)
 {
     return tkind == TK_DEVICE;
+}
+
+/* ---------------------------------------------------------------- */
+/* Raw tape cloning (WO Phase 8).					 */
+/* ---------------------------------------------------------------- */
+
+/*
+ * Copy the complete logical record structure of a tape between media
+ * without interpreting labels, encodings, carriage control or record
+ * contents.  Record boundaries, lengths, contents, tape marks,
+ * consecutive marks and error-flag indicators are preserved verbatim;
+ * for image sources the copy is byte-for-byte exact.  A physical
+ * device SOURCE is read sequentially: read() returning zero is taken
+ * as a tape mark, two consecutive zeros as logical end of tape (the
+ * ANSI convention) - a logical transfer, not a bit-level copy.
+ *
+ * dstpath may be "-" for standard output.  A physical device as the
+ * destination requires allow_overwrite (the -w key letter).  Cloning
+ * a file onto itself is rejected.  Returns 0, or -1 with a diagnostic
+ * on stderr.
+ */
+
+#define CLONE_BUF_SIZE 65536
+
+int tape_clone(const char *srcpath, const char *dstpath, int allow_overwrite)
+{
+    unsigned char word[4];
+    static char buf[CLONE_BUF_SIZE];
+    struct stat sb;
+    int sfd = -1, dfd = -1;
+    int src_is_image;
+    int dst_created = 0;
+    int prev_mark = 0;
+    unsigned long n, lead;
+    int got;
+
+    /* --- open the source ------------------------------------------------ */
+    if (srcpath == NULL || strcmp(srcpath, "-") == 0) {
+	sfd = 0;
+	src_is_image = 1;	/* stdin carries framed SIMH data */
+    } else {
+	if (stat(srcpath, &sb) == 0 &&
+	    (S_ISCHR(sb.st_mode) || S_ISBLK(sb.st_mode))) {
+#ifdef HAVE_MTIO
+	    src_is_image = 0;
+	    sfd = open(srcpath, O_RDONLY);
+#else
+	    tape_open_err = "physical tape devices are not supported on this platform";
+	    fprintf(stderr, "%s\n", tape_open_err);
+	    return -1;
+#endif
+	} else {
+	    src_is_image = 1;
+	    sfd = open(srcpath, O_RDONLY);
+	}
+	if (sfd < 0) {
+	    fprintf(stderr, "cannot open source tape %s: %s\n", srcpath,
+		    strerror(errno));
+	    return -1;
+	};
+    };
+
+    /* --- open the destination -------------------------------------------- */
+    if (dstpath == NULL || strcmp(dstpath, "-") == 0) {
+	dfd = 1;
+    } else {
+	int existed = (stat(dstpath, &sb) == 0);
+
+	if (stat(dstpath, &sb) == 0 &&
+	    (S_ISCHR(sb.st_mode) || S_ISBLK(sb.st_mode))) {
+	    if (!allow_overwrite) {
+		fprintf(stderr,
+			"refusing to write a physical tape device without -w\n");
+		goto fail;
+	    };
+#ifdef HAVE_MTIO
+	    dfd = open(dstpath, O_WRONLY);
+#else
+	    fprintf(stderr, "%s\n",
+		    "physical tape devices are not supported on this platform");
+	    goto fail;
+#endif
+	} else {
+	    dfd = open(dstpath, O_WRONLY | O_CREAT | O_TRUNC |
+#ifdef O_NOFOLLOW
+		       O_NOFOLLOW |
+#endif
+		       (allow_overwrite ? 0 : O_EXCL), 0666);
+	    if (dfd < 0) {
+		if (errno == EEXIST)
+		    fprintf(stderr, "%s exists (use -w to overwrite)\n", dstpath);
+		else
+		    fprintf(stderr, "cannot open destination %s: %s\n", dstpath,
+			    strerror(errno));
+		goto fail;
+	    };
+	    dst_created = !existed;
+	};
+    };
+
+    /* --- self-copy check ------------------------------------------------ */
+    if (sfd >= 0 && dfd >= 0) {
+	struct stat dsb;
+
+	if (fstat(sfd, &sb) == 0 && fstat(dfd, &dsb) == 0 &&
+	    sb.st_dev == dsb.st_dev && sb.st_ino == dsb.st_ino &&
+	    !(sfd == 0 && dfd == 1)) {
+	    /* Standard-input-to-standard-output clones cannot be
+	     * checked; anything else sharing an inode is refused. */
+	    fprintf(stderr, "source and destination are the same file\n");
+	    goto fail;
+	};
+    };
+
+    /* --- copy loop ------------------------------------------------------ */
+    for (;;) {
+	if (src_is_image) {
+	    got = read_fd_full(sfd, (char *) word, 4);
+	    if (got < 0) goto ioerr;
+	    if (got == 0) break;		/* clean end of image */
+	    if (got < 4) {
+		fprintf(stderr, "source truncated inside a length word\n");
+		goto fail;
+	    };
+	    lead = get_le32(word);
+	    if (lead == WORD_MASK) {
+		/* explicit end of medium: preserve the marker */
+		if (write_fd_full(dfd, (char *) word, 4) < 0) goto wrerr;
+		break;
+	    };
+	    if (lead == 0) {
+		if (write_fd_full(dfd, (char *) word, 4) < 0) goto wrerr;
+		prev_mark = 1;
+		continue;
+	    };
+	    prev_mark = 0;
+	    n = lead;
+	    if (n & 0x80000000ul) {
+		n &= 0x7ffffffful;
+		if (n == 0) {
+		    fprintf(stderr, "source has an error flag with zero length\n");
+		    goto fail;
+		};
+	    };
+	    /* copy: leading word, payload (chunked), pad, trailing word */
+	    if (write_fd_full(dfd, (char *) word, 4) < 0) goto wrerr;
+	    {
+		unsigned long left = n;
+
+		while (left > 0) {
+		    int chunk = (left > (unsigned long) CLONE_BUF_SIZE)
+				      ? CLONE_BUF_SIZE : (int) left;
+
+		    got = read_fd_full(sfd, buf, chunk);
+		    if (got < 0) goto ioerr;
+		    if (got == 0) {
+			fprintf(stderr, "source truncated inside a record payload\n");
+			goto fail;
+		    };
+		    if (write_fd_full(dfd, buf, got) < 0) goto wrerr;
+		    left -= (unsigned long) got;
+		};
+	    };
+	    if (n & 1ul) {
+		char pad = '\0';
+		got = read_fd_full(sfd, &pad, 1);
+		if (got < 0) goto ioerr;
+		if (got == 0) {
+		    fprintf(stderr, "source truncated inside padding\n");
+		    goto fail;
+		};
+		if (write_fd_full(dfd, &pad, 1) < 0) goto wrerr;
+	    };
+	    got = read_fd_full(sfd, (char *) word, 4);
+	    if (got < 0) goto ioerr;
+	    if (got < 4) {
+		fprintf(stderr, "source truncated inside trailing metadata\n");
+		goto fail;
+	    };
+	    if (get_le32(word) != lead) {
+		fprintf(stderr, "source record has mismatched framing metadata\n");
+		goto fail;
+	    };
+	    if (write_fd_full(dfd, (char *) word, 4) < 0) goto wrerr;
+	} else {
+	    /* device/stream source: one read = one record; zero = mark;
+	     * two consecutive zeros = logical end of tape. */
+	    got = read_fd_full(sfd, buf, CLONE_BUF_SIZE);
+	    if (got < 0) goto ioerr;
+	    if (got == 0) {
+		if (prev_mark)
+		    break;	/* logical end of tape */
+		/* one mark */
+		put_le32(word, 0ul);
+		if (write_fd_full(dfd, (char *) word, 4) < 0) goto wrerr;
+		prev_mark = 1;
+		continue;
+	    };
+	    prev_mark = 0;
+	    put_le32(word, (unsigned long) got);
+	    if (write_fd_full(dfd, (char *) word, 4) < 0) goto wrerr;
+	    if (write_fd_full(dfd, buf, got) < 0) goto wrerr;
+	    if (got & 1) {
+		char pad = '\0';
+		if (write_fd_full(dfd, &pad, 1) < 0) goto wrerr;
+	    };
+	    put_le32(word, (unsigned long) got);
+	    if (write_fd_full(dfd, (char *) word, 4) < 0) goto wrerr;
+	};
+    };
+
+    if (dfd > 2) {
+	if (close(dfd) != 0) {
+	    fprintf(stderr, "close error on destination: %s\n", strerror(errno));
+	    dfd = -1;
+	    goto fail;
+	};
+    } else if (dfd == 1) {
+	/* nothing buffered on raw fds */
+    };
+    if (sfd > 2)
+	close(sfd);
+    return 0;
+
+ioerr:
+    fprintf(stderr, "read error on source tape: %s\n", strerror(errno));
+    goto fail;
+wrerr:
+    fprintf(stderr, "write error on destination tape: %s\n", strerror(errno));
+fail:
+    if (dfd > 2) {
+	close(dfd);
+	if (dst_created) {
+	    /* A failed clone leaves a useless partial copy: remove a
+	     * destination we created so it cannot be mistaken for a
+	     * complete image. */
+	    if (unlink(dstpath) != 0 && errno != ENOENT)
+		fprintf(stderr, "could not remove partial destination %s\n",
+			dstpath);
+	};
+    };
+    if (sfd > 2)
+	close(sfd);
+    return -1;
 }

@@ -75,3 +75,4 @@ int  tape_write_block(char buf[], int buflen);
 int  tape_space(int op, int count);
 int  tape_truncate(void);
 int  tape_is_device(void);
+int  tape_clone(const char *srcpath, const char *dstpath, int allow_overwrite);

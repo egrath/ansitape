@@ -708,6 +708,81 @@ def t_b21_broken_pipe_fails(c):
     expect(proc.returncode != 0, "broken pipe reported as success")
 
 
+def t_c01_clone_image_to_image(c):
+    c.write("a.txt", "clone me\n")
+    rc, _, err = c.run(["-cv", "mt=src.tap", "a.txt"])
+    expect(rc == 0, "create rc=%d %s" % (rc, err))
+    rc, _, err = c.run(["-b", "mt=src.tap", "dst.tap"])
+    expect(rc == 0, "clone rc=%d %s" % (rc, err))
+    expect(c.read("src.tap") == c.read("dst.tap"), "clone not byte-identical")
+    els, _ = c.parse_tap("dst.tap")
+    simhtape.check_ansi_volume(els)
+
+
+def t_c02_clone_stream(c):
+    data = bytes((i * 91 + 7) % 256 for i in range(5000))
+    c.write("raw.bin", data)
+    rc, _, err = c.run(["-cv", "rf=f", "rs=512", "cc=e", "mt=src.tap", "raw.bin"])
+    expect(rc == 0, "create rc=%d %s" % (rc, err))
+    with open(c.path("src.tap"), "rb") as fh:
+        image = fh.read()
+    rc, _, err = c.run(["-b", "dst.tap"], stdin=image)
+    expect(rc == 0, "stream clone rc=%d %s" % (rc, err))
+    expect(c.read("dst.tap") == image, "stream clone differs")
+    rc, out, err = c.run(["-b", "mt=src.tap", "-"])
+    expect(rc == 0, "clone to stdout rc=%d %s" % (rc, err))
+    expect(out == image, "stdout clone differs")
+
+
+def t_c03_clone_nonansi(c):
+    # arbitrary records, consecutive mid-tape marks, an error-flagged
+    # record and an explicit EOM: preserved verbatim
+    def rec(b, flag=False):
+        n = len(b) | (0x80000000 if flag else 0)
+        return struct.pack("<I", n) + b + (b"\0" if len(b) % 2 else b"") + struct.pack("<I", n)
+
+    image = (rec(b"\xff\x00\xde\xad" * 20)     # binary payload
+             + rec(b"not an ansi label at all")
+             + struct.pack("<I", 0) + struct.pack("<I", 0)  # consecutive marks
+             + rec(b"\x01\x02\x03", flag=True)              # error-flagged
+             + rec(b"odd length record!")
+             + struct.pack("<I", 0xFFFFFFFF))               # EOM
+    c.write("nonansi.tap", image)
+    rc, _, err = c.run(["-b", "mt=nonansi.tap", "copy.tap"])
+    expect(rc == 0, "clone rc=%d %s" % (rc, err))
+    expect(c.read("copy.tap") == image, "non-ANSI clone not byte-identical")
+
+
+def t_c04_clone_same_file_rejected(c):
+    c.write("a.txt", "x\n")
+    rc, _, _ = c.run(["-cv", "mt=src.tap", "a.txt"])
+    expect(rc == 0, "create")
+    rc, _, err = c.run(["-b", "mt=src.tap", "src.tap"])
+    expect(rc != 0, "cloning a file onto itself succeeded")
+    expect(err, "no diagnostic")
+
+
+def t_c05_clone_malformed_source(c):
+    c.write("bad.tap", b"\x10\x00\x00\x00only-5-bytes")
+    rc, _, err = c.run(["-b", "mt=bad.tap", "dst.tap"])
+    expect(rc != 0, "malformed source accepted")
+    expect(err, "no diagnostic")
+    expect(not os.path.exists(c.path("dst.tap")),
+           "partial clone destination left behind")
+
+
+def t_c06_clone_device_dest_requires_w(c):
+    # On the mocked-mtio build /dev/null is a character device; writing
+    # there requires -w.  On builds without mtio the refusal message
+    # differs but the failure does not.
+    c.write("a.txt", "x\n")
+    rc, _, _ = c.run(["-cv", "mt=src.tap", "a.txt"])
+    expect(rc == 0, "create")
+    rc, _, err = c.run(["-b", "mt=src.tap", "/dev/null"])
+    expect(rc != 0, "physical destination accepted without -w")
+    expect(err, "no diagnostic")
+
+
 ALL_TESTS = [
     t_b01_text_roundtrip,
     t_b02_create_stdout_equals_file,
@@ -735,6 +810,12 @@ ALL_TESTS = [
     t_b19b_eov_continuation_missing_fails,
     t_b20_unwritable_output_fails,
     t_b21_broken_pipe_fails,
+    t_c01_clone_image_to_image,
+    t_c02_clone_stream,
+    t_c03_clone_nonansi,
+    t_c04_clone_same_file_rejected,
+    t_c05_clone_malformed_source,
+    t_c06_clone_device_dest_requires_w,
     t_wo83_historical_date,
     t_wo66_append_truncates_stale,
     t_wo55_no_path_traversal,
