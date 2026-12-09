@@ -105,6 +105,17 @@ $(BUILD)/ansitape.5.txt: src/ansitape.5.tbl | $(BUILD)
 clean:
 	rm -rf $(BUILD)
 
+TESTFLAGS	= -fsanitize=address,undefined -fno-omit-frame-pointer
+
+# Phase 0 regression infrastructure.  Python 3 is a test-only dependency.
+test: $(BIN)
+	python3 tests/run_tests.py $(BIN)
+
+test-sanitize:
+	$(MAKE) --no-print-directory BUILD=build/asan \
+		CFLAGS="$(CFLAGS) $(TESTFLAGS)" build/asan/ansitape
+	python3 tests/run_tests.py build/asan/ansitape
+
 install: $(BIN)
 	mkdir -p $(BINDIR)
 	cp $(BIN) $(BINDIR)/ansitape
@@ -115,4 +126,4 @@ install: $(BIN)
 	else cp src/ansitape.5.tbl $(MANDIR)/man5/ansitape.5; \
 	fi
 
-.PHONY: all clean install docs
+.PHONY: all clean install docs test test-sanitize

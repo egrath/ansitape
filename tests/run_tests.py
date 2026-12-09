@@ -1,0 +1,519 @@
+#!/usr/bin/env python3
+"""Regression test harness for ansitape.
+
+Usage: run_tests.py <path-to-ansitape-binary>
+
+Each test runs in its own temporary directory with a subprocess
+timeout.  Confirmed pre-existing defects are registered in
+EXPECTED_FAILS; a registered test that fails is reported as
+"expected failure", a registered test that passes is reported as
+"FIXED - remove from registry" and counts as an error so the
+registry gets cleaned up.  The suite passes when every test either
+passes or is a registered expected failure.
+"""
+
+import os
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import simhtape  # noqa: E402
+
+TIMEOUT = 30
+OUTPUT_CAP = 200_000
+
+
+class Fail(Exception):
+    pass
+
+
+def expect(cond, msg):
+    if not cond:
+        raise Fail(msg)
+
+
+# Registry of confirmed, not-yet-fixed defects (WORKORDER.md references).
+EXPECTED_FAILS = {
+    "t_wo51_empty_input": "WO 5.1 infinite loop, unbounded image growth on empty input",
+    "t_wo52_record_overflow": "WO 5.2 heap overflow encoding oversized record (cc=e)",
+    "t_wo72_fixed_exact_multiple": "WO 7.2 fixed-format padding read back as fake records",
+    "t_wo72_fixed_partial": "WO 7.2 short final fixed record must round-trip losslessly",
+    "t_wo75_empty_record_cc_e": "WO 7.5 empty logical record ends extraction under cc=e",
+    "t_wo75_empty_record_cc_f": "WO 7.5 empty logical record ends extraction under cc=f",
+    "t_wo83_historical_date": "WO 8.3 pre-2000 mtime corrupts label date fields",
+    "t_wo66_append_truncates_stale": "WO 6.6 append must truncate obsolete trailing data",
+    "t_wo55_no_path_traversal": "WO 5.5 extraction must reject traversal names",
+    "t_wo55_no_overwrite": "WO 5.5 extraction must refuse existing files without -w",
+    "t_wo82_no_stale_label_values": "WO 8.2 malformed HDR2 must fail explicitly",
+    "t_wo93_decline_advances": "WO 9.3 declining extraction must advance to next file",
+    "t_wo94_two_closing_marks": "WO 9.4 logical EOV is exactly two tape marks",
+    "t_wo54_option_validation": "WO 5.4 malformed numeric options must be rejected",
+    "t_b04_append_list_extract": ("WO 8.3 append re-encodes stale encoded dates as "
+                                  "timestamps, shifting HDR1 fields"),
+}
+
+
+class Case:
+    """One test: fresh working directory, helper methods."""
+
+    def __init__(self, binary, root, name):
+        self.binary = binary
+        self.name = name
+        self.dir = os.path.join(root, name)
+        os.makedirs(self.dir)
+
+    def path(self, name):
+        return os.path.join(self.dir, name)
+
+    def write(self, name, data):
+        mode = "wb" if isinstance(data, bytes) else "w"
+        with open(self.path(name), mode) as fh:
+            fh.write(data)
+
+    def read(self, name):
+        with open(self.path(name), "rb") as fh:
+            return fh.read()
+
+    def size(self, name):
+        try:
+            return os.path.getsize(self.path(name))
+        except OSError:
+            return None
+
+    def run(self, args, stdin=None, timeout=TIMEOUT, cap=OUTPUT_CAP):
+        try:
+            proc = subprocess.run(
+                [self.binary] + args,
+                input=stdin,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                cwd=self.dir,
+                timeout=timeout,
+            )
+        except subprocess.TimeoutExpired:
+            raise Fail("TIMEOUT after %ds (possible infinite loop): %s"
+                       % (timeout, " ".join(args)))
+        out = proc.stdout[:cap]
+        err = proc.stderr[:cap]
+        return proc.returncode, out, err
+
+    def parse_tap(self, name):
+        with open(self.path(name), "rb") as fh:
+            return simhtape.parse(fh.read())
+
+
+# ---------------------------------------------------------------------
+# Baseline behaviour (expected to pass today).
+# ---------------------------------------------------------------------
+
+def t_b01_text_roundtrip(c):
+    c.write("a.txt", "hello\nworld\nthird line\n")
+    rc, _, err = c.run(["-cv", "mt=t.tap", "a.txt"])
+    expect(rc == 0, "create rc=%d %s" % (rc, err))
+    els, _ = c.parse_tap("t.tap")
+    groups = simhtape.check_ansi_volume(els)
+    expect(len(groups) == 1, "want 1 file, got %d" % len(groups))
+    expect(groups[0][0]["name"].strip().lower() == "a.txt", "label name")
+    rc, _, _ = c.run(["-x", "mt=t.tap"])
+    expect(rc == 0, "extract rc=%d" % rc)
+    expect(c.read("a.txt") == b"hello\nworld\nthird line\n", "round trip differs")
+
+
+def t_b02_create_stdout_equals_file(c):
+    c.write("a.txt", "hello\nworld\n")
+    rc, out, err = c.run(["-c", "a.txt"])
+    expect(rc == 0, "stdout create rc=%d %s" % (rc, err))
+    rc, _, _ = c.run(["-c", "mt=file.tap", "a.txt"])
+    expect(rc == 0, "file create rc=%d" % rc)
+    with open(c.path("file.tap"), "rb") as fh:
+        expect(fh.read() == out, "stdout image differs from file image")
+
+
+def t_b03_piped_list_extract(c):
+    c.write("a.txt", "one\ntwo\n")
+    rc, _, _ = c.run(["-cv", "mt=t.tap", "a.txt"])
+    expect(rc == 0, "create")
+    with open(c.path("t.tap"), "rb") as fh:
+        image = fh.read()
+    rc, out, err = c.run(["-tv"], stdin=image)
+    expect(rc == 0, "piped list rc=%d %s" % (rc, err))
+    expect(b"a.txt" in out, "listing lacks filename")
+    rc, _, _ = c.run(["-x"], stdin=image)
+    expect(rc == 0, "piped extract rc=%d" % rc)
+    expect(c.read("a.txt") == b"one\ntwo\n", "piped round trip")
+
+
+def t_b04_append_list_extract(c):
+    c.write("a.txt", "first\n")
+    c.write("b.txt", "second\n")
+    rc, _, _ = c.run(["-cv", "mt=t.tap", "a.txt"])
+    expect(rc == 0, "create")
+    rc, _, err = c.run(["-rv", "mt=t.tap", "b.txt"])
+    expect(rc == 0, "append rc=%d %s" % (rc, err))
+    els, _ = c.parse_tap("t.tap")
+    groups = simhtape.check_ansi_volume(els)
+    expect(len(groups) == 2, "want 2 files after append")
+    rc, out, _ = c.run(["-t", "mt=t.tap"])
+    expect(rc == 0 and b"a.txt" in out and b"b.txt" in out, "list after append")
+    rc, _, _ = c.run(["-x", "mt=t.tap"])
+    expect(rc == 0, "extract")
+    expect(c.read("a.txt") == b"first\n" and c.read("b.txt") == b"second\n", "append round trip")
+
+
+def t_b05_char_device_rejected(c):
+    # /dev/null is a character device everywhere: on mtio platforms it is
+    # treated as a (useless) tape, on macOS the build refuses it outright.
+    # Either way the operation must fail with a nonzero status.
+    rc, _, err = c.run(["-t", "mt=/dev/null"])
+    expect(rc != 0, "char device accepted as tape (exit 0)")
+    expect(err, "no diagnostic on stderr")
+
+
+def t_b06_empty_image_rejected(c):
+    c.write("e.tap", b"")
+    rc, _, err = c.run(["-t", "mt=e.tap"])
+    expect(rc != 0, "empty image accepted")
+    expect(b"VOL1" in err, "diagnostic should mention VOL1")
+
+
+def t_b07_variable_crlf_roundtrip(c):
+    c.write("crlf.txt", b"alpha\r\nbeta\r\n")
+    rc, _, err = c.run(["-cv", "mt=t.tap", "crlf.txt"])
+    expect(rc == 0, "create rc=%d %s" % (rc, err))
+    rc, _, _ = c.run(["-x", "mt=t.tap"])
+    expect(rc == 0, "extract")
+    expect(c.read("crlf.txt") == b"alpha\r\nbeta\r\n", "CRLF round trip")
+
+
+def t_b08_variable_no_final_newline(c):
+    c.write("nn.txt", b"one\ntwo")     # final record without newline
+    rc, _, err = c.run(["-cv", "mt=t.tap", "nn.txt"])
+    expect(rc == 0, "create rc=%d %s" % (rc, err))
+    rc, _, _ = c.run(["-x", "mt=t.tap"])
+    expect(rc == 0, "extract")
+    got = c.read("nn.txt")
+    expect(got in (b"one\ntwo", b"one\ntwo\n"),
+           "final record lost; got %r" % got)
+
+
+def t_b09_fixed_exact_full_blocks(c):
+    c.write("f.bin", bytes(range(256)) * 8)   # 2048 bytes = 4 x 512
+    rc, _, err = c.run(["-cv", "rf=f", "rs=512", "cc=e", "mt=t.tap", "f.bin"])
+    expect(rc == 0, "create rc=%d %s" % (rc, err))
+    rc, _, _ = c.run(["-x", "mt=t.tap"])
+    expect(rc == 0, "extract")
+    expect(c.read("f.bin") == bytes(range(256)) * 8, "fixed round trip")
+
+
+def t_b10_sanitizer_clean_basic(c):
+    # exercised only under test-sanitize; under a normal build this is a
+    # plain round trip.
+    c.write("a.txt", "x\n")
+    rc, _, err = c.run(["-cv", "mt=t.tap", "a.txt"])
+    expect(rc == 0, "create rc=%d %s" % (rc, err))
+    rc, _, err = c.run(["-x", "mt=t.tap"])
+    expect(rc == 0, "extract rc=%d %s" % (rc, err))
+    expect(b"AddressSanitizer" not in err and b"runtime error" not in err,
+           "sanitizer noise: %s" % err)
+
+
+# ---------------------------------------------------------------------
+# Registered defects (expected failures until fixed).
+# ---------------------------------------------------------------------
+
+def t_wo51_empty_input(c):
+    c.write("EMPTY.TXT", b"")
+    rc, _, err = c.run(["-c", "mt=t.tap", "EMPTY.TXT"])
+    expect(rc == 0, "empty create rc=%d %s" % (rc, err))
+    expect(c.size("t.tap") is not None and c.size("t.tap") < 10000,
+           "image unreasonably large: %s" % c.size("t.tap"))
+    els, _ = c.parse_tap("t.tap")             # must be structurally valid
+    simhtape.check_ansi_volume(els)
+
+
+def t_wo52_record_overflow(c):
+    c.write("LONG.TXT", "A" * 2044 + "\n")
+    rc, _, err = c.run(["-c", "mt=t.tap", "cc=e", "LONG.TXT"])
+    expect(rc != 0, "oversized record silently accepted")
+    expect(err, "no diagnostic")
+    if c.size("t.tap"):
+        els, _ = c.parse_tap("t.tap")
+        simhtape.check_ansi_volume(els)
+
+
+def t_wo72_fixed_exact_multiple(c):
+    data = (bytes(range(256)) * 10)          # 2560 bytes = 5 x 512
+    c.write("f.bin", data)
+    rc, _, err = c.run(["-cv", "rf=f", "rs=512", "cc=e", "mt=t.tap", "f.bin"])
+    expect(rc == 0, "create rc=%d %s" % (rc, err))
+    rc, _, _ = c.run(["-x", "mt=t.tap"])
+    expect(rc == 0, "extract")
+    expect(c.read("f.bin") == data,
+           "2560-byte fixed file extracted as %d bytes" % c.size("f.bin"))
+
+
+def t_wo72_fixed_partial(c):
+    data = bytes(range(256)) * 10 + b"XYZ"    # 2563 bytes: short final record
+    c.write("f.bin", data)
+    rc, _, err = c.run(["-cv", "rf=f", "rs=512", "cc=e", "mt=t.tap", "f.bin"])
+    expect(rc == 0, "create rc=%d %s" % (rc, err))
+    rc, _, _ = c.run(["-x", "mt=t.tap"])
+    expect(rc == 0, "extract")
+    expect(c.read("f.bin") == data,
+           "2563-byte fixed file extracted as %d bytes" % c.size("f.bin"))
+
+
+def _empty_record_tap(c, cc):
+    def rec(payload):
+        n = len(payload)
+        return struct.pack("<I", n) + payload + (b"\0" if n % 2 else b"") + struct.pack("<I", n)
+
+    def lbl(text):
+        return rec(text.ljust(80).encode())
+
+    mark = b"\0" * 4
+    h1 = lbl("HDR1" + "NAME".ljust(17) + "VOL100".ljust(6) + "000100010001" + "00"
+             + " 00001" + " 00001" + " " + "000000" + "UNIXTAPEV2.1".ljust(13) + " " * 7)
+    h2 = lbl("HDR2" + "D" + "02048" + "00020" + "0" + "0" + " " * 17 + " " * 2 + cc
+             + " " + "B" + " " * 11 + "00" + " " * 28)
+    e1 = lbl("EOF1" + "NAME".ljust(17) + "VOL100".ljust(6) + "000100010001" + "00"
+             + " 00001" + " 00001" + " " + "000001" + "UNIXTAPEV2.1".ljust(13) + " " * 7)
+    block = rec(b"0004" + b"0009HELLO")
+    return lbl("VOL1" + "VOL100" + " " * 70) + h1 + h2 + mark + block + mark + e1 + mark + mark
+
+
+def t_wo75_empty_record_cc_e(c):
+    c.write("t.tap", _empty_record_tap(c, "e"))
+    rc, _, err = c.run(["-x", "mt=t.tap"])
+    expect(rc == 0, "extract rc=%d %s" % (rc, err))
+    expect(c.read("NAME") == b"HELLO",
+           "empty record lost data: %r" % c.read("NAME"))
+
+
+def t_wo75_empty_record_cc_f(c):
+    c.write("t.tap", _empty_record_tap(c, "f"))
+    rc, _, err = c.run(["-x", "mt=t.tap"])
+    expect(rc == 0, "extract rc=%d %s" % (rc, err))
+    expect(c.read("NAME") == b"HELLO",
+           "empty record lost data: %r" % c.read("NAME"))
+
+
+def t_wo83_historical_date(c):
+    c.write("old.txt", "x\n")
+    os.utime(c.path("old.txt"), (654604800, 654604800))   # 1990-12-25
+    rc, _, err = c.run(["-cv", "mt=t.tap", "old.txt"])
+    expect(rc == 0, "create rc=%d %s" % (rc, err))
+    els, _ = c.parse_tap("t.tap")
+    groups = simhtape.check_ansi_volume(els)
+    created = groups[0][0]["created"]
+    expect(created == " 90359",
+           "1990-12-25 should encode as ' 90359' (1-based yday), got %r" % created)
+    expect(groups[0][0]["expires"].strip() == "" or
+           groups[0][0]["expires"] == " 00000",
+           "unspecified expiration should be blank, got %r" % groups[0][0]["expires"])
+
+
+def t_wo66_append_truncates_stale(c):
+    c.write("a.txt", "one\n")
+    c.write("b.txt", "two\n")
+    rc, _, _ = c.run(["-cv", "mt=t.tap", "a.txt"])
+    expect(rc == 0, "create")
+    with open(c.path("t.tap"), "ab") as fh:
+        fh.write(b"GARBAGE-BEYOND-EOM")
+    rc, _, err = c.run(["-rv", "mt=t.tap", "b.txt"])
+    expect(rc == 0, "append rc=%d %s" % (rc, err))
+    els, _ = c.parse_tap("t.tap")     # parser rejects data after EOM
+    simhtape.check_ansi_volume(els)
+    expect(c.size("t.tap") % 1 == 0, "size")
+
+
+def t_wo55_no_path_traversal(c):
+    c.write("evil.tap", _traversal_tap())
+    rc, _, err = c.run(["-x", "mt=evil.tap"])
+    expect(rc != 0, "traversal name accepted (exit 0)")
+    expect(err, "no diagnostic")
+    expect(not os.path.exists(c.path("../evil.txt")), "file escaped extraction dir")
+
+
+def _traversal_tap():
+    def rec(t):
+        n = len(t)
+        return struct.pack("<I", n) + t + (b"\0" if n % 2 else b"") + struct.pack("<I", n)
+
+    def lbl(x):
+        return rec(x.ljust(80).encode())
+
+    mark = b"\0" * 4
+    name = "../evil.txt"
+    return (lbl("VOL1" + "VOL100" + " " * 70)
+            + lbl("HDR1" + name.ljust(17) + "VOL100".ljust(6) + "000100010001" + "00"
+                  + " 00001" + " 00001" + " " + "000000" + "UNIXTAPEV2.1".ljust(13) + " " * 7)
+            + lbl("HDR2" + "D" + "02048" + "00020" + "0" + "0" + " " * 17 + " " * 2 + " "
+                  + " " + "B" + " " * 11 + "00" + " " * 28)
+            + mark + rec(b"0009PWNED") + mark
+            + lbl("EOF1" + name.ljust(17) + "VOL100".ljust(6) + "000100010001" + "00"
+                  + " 00001" + " 00001" + " " + "000001" + "UNIXTAPEV2.1".ljust(13) + " " * 7)
+            + mark + mark)
+
+
+def t_wo55_no_overwrite(c):
+    c.write("victim.txt", b"original\n")
+    c.write("a.txt", "new\n")
+    rc, _, err = c.run(["-cv", "mt=t.tap", "a.txt"])
+    expect(rc == 0, "create")
+    rc, _, err = c.run(["-x", "mt=t.tap"])
+    expect(rc != 0, "existing file silently overwritten")
+    expect(b"original\n" == c.read("victim.txt"), "victim clobbered without -w")
+    rc, _, err = c.run(["-xw", "mt=t.tap"])
+    expect(rc == 0, "explicit -w overwrite refused: rc=%d %s" % (rc, err))
+    expect(c.read("victim.txt") == b"new\n", "-w did not overwrite")
+
+
+def t_wo82_no_stale_label_values(c):
+    # HDR2 record format character missing -> garbage block size; the
+    # reader must reject the label set instead of reading with blk=0.
+    def rec(t):
+        n = len(t)
+        return struct.pack("<I", n) + t + (b"\0" if n % 2 else b"") + struct.pack("<I", n)
+
+    def lbl(x):
+        return rec(x.ljust(80).encode())
+
+    mark = b"\0" * 4
+    bad_h2 = lbl("HDR2" + "X" + "!!!!!".ljust(5) + "!!!!!".ljust(5) + " " * 76)
+    tape = (lbl("VOL1" + "VOL100" + " " * 70)
+            + lbl("HDR1" + "NAME".ljust(17) + "VOL100".ljust(6) + "000100010001" + "00"
+                  + " 00001" + " 00001" + " " + "000000" + "UNIXTAPEV2.1".ljust(13) + " " * 7)
+            + bad_h2 + mark + rec(b"0005data") + mark
+            + lbl("EOF1" + "NAME".ljust(17) + "VOL100".ljust(6) + "000100010001" + "00"
+                  + " 00001" + " 00001" + " " + "000001" + "UNIXTAPEV2.1".ljust(13) + " " * 7)
+            + mark + mark)
+    c.write("t.tap", tape)
+    rc, _, err = c.run(["-x", "mt=t.tap"])
+    expect(rc != 0, "malformed HDR2 silently accepted (exit 0)")
+    expect(err, "no diagnostic")
+
+
+def t_wo93_decline_advances(c):
+    c.write("one.txt", "first file\n")
+    c.write("two.txt", "second file\n")
+    rc, _, _ = c.run(["-cv", "mt=t.tap", "one.txt", "two.txt"])
+    expect(rc == 0, "create")
+    rc, _, err = c.run(["-xq", "mt=t.tap"], stdin=b"n\ny\n")
+    expect(rc == 0, "extract rc=%d %s" % (rc, err))
+    expect(not os.path.exists(c.path("one.txt")), "declined file extracted anyway")
+    expect(c.read("two.txt") == b"second file\n", "second file wrong: %r"
+           % (c.read("two.txt") if os.path.exists(c.path("two.txt")) else "MISSING"))
+
+
+def t_wo94_two_closing_marks(c):
+    c.write("a.txt", "x\n")
+    rc, _, _ = c.run(["-cv", "mt=t.tap", "a.txt"])
+    expect(rc == 0, "create")
+    els, _ = c.parse_tap("t.tap")
+    simhtape.check_ansi_volume(els, strict_eov=True)   # enforces exactly two marks
+
+
+def t_wo54_option_validation(c):
+    c.write("a.txt", "x\n")
+    for bad in (["rs=abc"], ["rs=-5"], ["rs=0"], ["bs=-1"], ["bs=0"],
+                ["rs=999999999999"], ["cc=x"], ["rf=x"]):
+        rc, _, err = c.run(["-cv"] + bad + ["mt=t.tap", "a.txt"])
+        expect(rc != 0, "option %s accepted (exit 0)" % bad)
+        expect(err, "option %s: no diagnostic" % bad)
+    rc, _, err = c.run(["-tx", "mt=t.tap"])
+    expect(rc != 0, "conflicting operations accepted")
+    rc, _, err = c.run(["-cZ", "mt=t.tap", "a.txt"])
+    expect(rc != 0, "unknown key silently ignored")
+
+
+def t_wo94_append_validates_seekable(c):
+    c.write("a.txt", "x\n")
+    rc, _, err = c.run(["-cv", "mt=t.tap", "a.txt"])
+    expect(rc == 0, "create")
+    with open(c.path("t.tap"), "rb") as fh:
+        image = fh.read()
+    rc, out, err = c.run(["-rv"], stdin=image)
+    expect(rc != 0, "append to pipe succeeded (exit 0)")
+    expect(out == b"", "append to pipe wrote tape bytes to stdout")
+
+
+ALL_TESTS = [
+    t_b01_text_roundtrip,
+    t_b02_create_stdout_equals_file,
+    t_b03_piped_list_extract,
+    t_b04_append_list_extract,
+    t_b05_char_device_rejected,
+    t_b06_empty_image_rejected,
+    t_b07_variable_crlf_roundtrip,
+    t_b08_variable_no_final_newline,
+    t_b09_fixed_exact_full_blocks,
+    t_b10_sanitizer_clean_basic,
+    t_wo51_empty_input,
+    t_wo52_record_overflow,
+    t_wo72_fixed_exact_multiple,
+    t_wo72_fixed_partial,
+    t_wo75_empty_record_cc_e,
+    t_wo75_empty_record_cc_f,
+    t_wo83_historical_date,
+    t_wo66_append_truncates_stale,
+    t_wo55_no_path_traversal,
+    t_wo55_no_overwrite,
+    t_wo82_no_stale_label_values,
+    t_wo93_decline_advances,
+    t_wo94_two_closing_marks,
+    t_wo54_option_validation,
+    t_wo94_append_validates_seekable,
+]
+
+
+def main():
+    if len(sys.argv) != 2:
+        print(__doc__)
+        return 2
+    binary = os.path.abspath(sys.argv[1])
+    if not os.path.isfile(binary) or not os.access(binary, os.X_OK):
+        print("binary %s missing or not executable" % binary, file=sys.stderr)
+        return 2
+
+    root = tempfile.mkdtemp(prefix="ansitape-regression-")
+    passed, expected, failed, stale = [], [], [], []
+    try:
+        for fn in ALL_TESTS:
+            case = Case(binary, root, fn.__name__)
+            try:
+                fn(case)
+                if fn.__name__ in EXPECTED_FAILS:
+                    stale.append(fn.__name__)
+                    print("FIXED (remove from EXPECTED_FAILS): %s" % fn.__name__)
+                else:
+                    passed.append(fn.__name__)
+                    print("pass: %s" % fn.__name__)
+            except Exception as exc:  # Fail or any fixture/logic error: both are failures
+                if fn.__name__ in EXPECTED_FAILS:
+                    expected.append(fn.__name__)
+                    print("expected failure: %s [%s]" % (fn.__name__, EXPECTED_FAILS[fn.__name__]))
+                else:
+                    failed.append((fn.__name__, repr(exc)))
+                    print("FAIL: %s: %r" % (fn.__name__, exc))
+            if os.path.isdir(case.dir):
+                shutil.rmtree(case.dir)   # clean up generated files
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+    print("\n%d passed, %d expected failures, %d failed, %d stale registry entries"
+          % (len(passed), len(expected), len(failed), len(stale)))
+    if failed:
+        print("FAILURES:")
+        for name, msg in failed:
+            print("  %s: %s" % (name, msg))
+    if stale:
+        print("STALE EXPECTED_FAILS (now passing): update EXPECTED_FAILS in run_tests.py")
+    return 1 if (failed or stale) else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

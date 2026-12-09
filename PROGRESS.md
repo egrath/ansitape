@@ -1,0 +1,118 @@
+# PROGRESS.md — ANSITAPE engineering work order
+
+Spec: `WORKORDER.md`.  Project notes: `AGENTS.md` (decisions), `.opencode/session.txt`
+(conversation log).  This file tracks work-order execution so any new session can resume.
+
+Ground rules: strict ISO C90; POSIX allowed; no runtime deps; architecture
+(`ansitape.c` / `tapedio.c` split) preserved; public-domain notice preserved;
+`HAVE_MTIO`/`EBCDIC` compile-combos preserved; all work local; **never push**;
+commits per logically independent change; regression + sanitizer tests after
+each significant change.
+
+## Environment facts
+
+- macOS/clang; `/usr/bin/gcc` is clang.  No Linux, no docker, no VMS, no tape
+  hardware.  Python 3 available.
+- Git: master, one `initial` commit, remote `github.com/egrath/ansitape` (do not push).
+- Sandbox verification of the work-order findings was done pre-implementation
+  with an ASAN/UBSAN build (see Verification log below).
+
+## Phase status
+
+| Phase | Scope | Status |
+|-------|-------|--------|
+| Phase | Scope | Status |
+|-------|-------|--------|
+| 0  | Regression infra: tests/simhtape.py (independent parser), tests/run_tests.py, `make test`, `make test-sanitize`, expected-fail registry | DONE |
+| 1  | Memory safety: 5.1 empty input, 5.2 ansi_write overflow, 5.3 allocations, 5.4 CLI validation, 5.5 secure extraction | PENDING |
+| 2  | tapedio: 6.1 result states, 6.2 metadata validation, 6.3 truncation, 6.4 error records, 6.5 spacing, 6.6 append truncation, 6.7 32-bit words, 6.8 short writes, 6.9 close status | PENDING |
+| 3  | Records: 7.1 binary transparency, 7.2 fixed padding, 7.3 size calc, 7.4 D-format decoding, 7.5 empty records, 7.6 newlines, 7.7 EBCDIC/IBM | PENDING |
+| 4  | Labels: 8.1 asserts + identifiers, 8.2 validation, 8.3 dates, 8.4 block offset, 8.5 filenames, 8.6 HDR3 | PENDING |
+| 5  | Positioning/state: 9.1 skip, 9.2 state machine, 9.3 interactive, 9.4 final marks, 9.5 multi-volume | PENDING |
+| 6  | Error handling everywhere, exit statuses | PENDING |
+| 7  | Physical backend (mocked/source analysis only) | PENDING |
+| 8  | Raw cloning `-b mt=src dst` (only after correctness green) | PENDING |
+| 9  | Portability matrix + documentation | PENDING |
+| —  | REPORT.md | PENDING |
+
+## Decisions (work-order specific)
+
+- D14: extraction refuses to overwrite existing files by default; new key
+  letter `-w` re-enables; documented in man page (txt regenerates via make).
+- D15: raw clone syntax: `-b mt=<source> <destination>`; destination `-` =
+  stdout; physical destination requires `-w`; same dev+ino rejected.
+- D16: pre-existing failures tracked as EXPECTED_FAILS in the harness; each
+  fix flips to must-pass; stale entries are treated as failures so the list
+  gets cleaned; empty registry at completion.
+- D17 (Phase 2): tape read results: >0 = data length, 0 = tape mark,
+  negative = documented enum (EOM, I/O, invalid, truncated, too-long,
+  error-flagged); hard errors are diagnosed and failed explicitly.
+- D18 (Phase 3): fixed format never pads the final block (ANSI/DEC practice:
+  padding is a variable-format rule); blk_size must be a multiple of rec_size
+  for fixed; reader serves a short final block as a short final record
+  (lossless).  This supersedes the earlier tail-padding decision 10 for fixed.
+- D19 (Phase 4): dates use standard "bYYDDD" with 1-based day-of-year, two-
+  digit year (no invented century extension); unspecified expiration written
+  as blanks; file mtime (not ctime) used; gmtime failure = explicit error.
+- D20 (Phase 5): logical end-of-volume = exactly two tape marks (ISO 1001);
+  superseding the preserved 1986 three-mark quirk.
+- D21 (Phase 5): declined interactive extraction must still advance the tape;
+  when stdin carries the tape or file data and no terminal exists, query
+  fails explicitly rather than reading answers from the tape stream
+  (supersedes the stdin fallback in decision 13).
+
+## Verification log (independent, pre-implementation)
+
+Reproduced with sandbox ASAN/UBSAN + plain builds (details in session.txt):
+- WO 5.1 empty input: 184 MB image in 10 s (infinite `0004` records);
+  rec_size stays 0 when the scan finds no newline; fgets(buf,1) succeeds
+  without consuming.
+- WO 5.2 heap overflow: ASAN `WRITE of size 2045 … 0 bytes after 2048-byte
+  region` in ansi_write's memcpy (2044×A+LF, cc=e).
+- WO 7.2: 2560-byte file, rs=512 bs=2048 cc=e → extracted 4096 bytes
+  (tail padding read back as fake fixed records).
+- WO 7.5: valid synthetic image with `0004`+`0009HELLO`: cc=i → 7 bytes OK;
+  cc=e → 0 bytes (empty record treated as EOF, HELLO lost).
+- WO 8.3: pre-2000 mtime → created field garbage (`342 00`), neighbouring
+  fields corrupted.
+- WO 6.6: append leaves stale bytes beyond new EOM (18 bytes in test).
+- WO 5.5: tape filename `../evil.txt` written outside extraction dir, exit 0.
+- WO 8.2 (stale TCB): malformed HDR2 → blk_size 0 → silent empty extraction.
+- WO 9.3: decline first of two files with -xq → one.txt extracted anyway
+  containing label garbage, two.txt lost, exit 0.
+
+Verified by inspection (code paths known): WO 6.1–6.5, 6.7–6.9, 7.1, 7.3,
+7.4, 7.6, 7.7 (IBM V-format is relabelling only), 8.1, 8.4 (offset never
+skipped), 8.5 (code correct: HDR1 = FIRST 17 chars; comment wrong),
+9.1, 9.2, 9.5, 10 (tape_space void; exit status 0 on corrupting runs),
+11.1–11.4.
+
+## Test results
+
+- Phase 0 baseline (`make test`): 10 passed, 15 expected failures (registered
+  defects), 0 unexpected failures, 0 stale registry entries.
+- Phase 0 (`make test-sanitize`, ASAN+UBSAN): same result; the WO 5.2 overflow
+  aborts the sanitizer build exactly as registered; no additional sanitizer
+  findings.
+- Expected-fail registry (tests/run_tests.py): t_wo51_empty_input,
+  t_wo52_record_overflow, t_wo72_fixed_exact_multiple, t_wo72_fixed_partial,
+  t_wo75_empty_record_cc_e, t_wo75_empty_record_cc_f, t_wo83_historical_date,
+  t_wo66_append_truncates_stale, t_wo55_no_path_traversal,
+  t_wo55_no_overwrite, t_wo82_no_stale_label_values, t_wo93_decline_advances,
+  t_wo94_two_closing_marks, t_wo54_option_validation,
+  t_b04_append_list_extract (append re-encodes stale encoded dates as
+  timestamps → HDR1 fields shift; found BY the new harness).
+- Note: `t_wo94_append_validates_seekable` passes already (BSF on a pipe
+  errors before any output); the "fail before consuming input" refinement
+  lands with Phase 2.
+
+## Git commits
+
+- `23e35fd initial` (pre-existing)
+- (append new commits as created)
+
+## Unresolved questions / limitations
+
+- Linux/gcc validation still impossible on this machine — record honestly.
+- Physical tape behavior: source analysis + mocked tests only; no hardware claims.
+- ISO 1001 century representation: standard YYDDD has no century; do not invent one.
