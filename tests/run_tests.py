@@ -37,7 +37,6 @@ def expect(cond, msg):
 
 # Registry of confirmed, not-yet-fixed defects (WORKORDER.md references).
 EXPECTED_FAILS = {
-    "t_wo51_empty_input": "WO 5.1 infinite loop, unbounded image growth on empty input",
     "t_wo52_record_overflow": "WO 5.2 heap overflow encoding oversized record (cc=e)",
     "t_wo72_fixed_exact_multiple": "WO 7.2 fixed-format padding read back as fake records",
     "t_wo72_fixed_partial": "WO 7.2 short final fixed record must round-trip losslessly",
@@ -197,6 +196,36 @@ def t_b08_variable_no_final_newline(c):
     got = c.read("nn.txt")
     expect(got in (b"one\ntwo", b"one\ntwo\n"),
            "final record lost; got %r" % got)
+
+
+def t_b08b_variable_no_newline_at_all(c):
+    # A file with no newline anywhere is one record; must terminate and
+    # round-trip (WO 5.1/7.3: this used to loop forever).
+    c.write("nn2.txt", b"abc")
+    rc, _, err = c.run(["-cv", "mt=t.tap", "nn2.txt"], timeout=15)
+    expect(rc == 0, "create rc=%d %s" % (rc, err))
+    els, _ = c.parse_tap("t.tap")
+    groups = simhtape.check_ansi_volume(els)
+    expect(len(groups) == 1 and len(groups[0][2]) == 1, "want one file, one block")
+    rc, _, _ = c.run(["-x", "mt=t.tap"])
+    expect(rc == 0, "extract")
+    expect(c.read("nn2.txt") in (b"abc", b"abc\n"),
+           "record lost; got %r" % c.read("nn2.txt"))
+
+
+def t_b08c_empty_file_is_empty_tapefile(c):
+    # An empty input file must produce a valid, structurally correct
+    # file section with zero data blocks (and terminate!).
+    c.write("EMPTY.TXT", b"")
+    rc, _, err = c.run(["-cv", "mt=t.tap", "EMPTY.TXT"], timeout=15)
+    expect(rc == 0, "create rc=%d %s" % (rc, err))
+    expect(c.size("t.tap") < 10000, "image unreasonably large: %s" % c.size("t.tap"))
+    els, _ = c.parse_tap("t.tap")
+    groups = simhtape.check_ansi_volume(els)
+    expect(len(groups) == 1 and len(groups[0][2]) == 0, "want one empty file section")
+    rc, _, _ = c.run(["-x", "mt=t.tap"])
+    expect(rc == 0, "extract")
+    expect(c.read("EMPTY.TXT") == b"", "empty round trip")
 
 
 def t_b09_fixed_exact_full_blocks(c):
@@ -450,6 +479,8 @@ ALL_TESTS = [
     t_b06_empty_image_rejected,
     t_b07_variable_crlf_roundtrip,
     t_b08_variable_no_final_newline,
+    t_b08b_variable_no_newline_at_all,
+    t_b08c_empty_file_is_empty_tapefile,
     t_b09_fixed_exact_full_blocks,
     t_b10_sanitizer_clean_basic,
     t_wo51_empty_input,

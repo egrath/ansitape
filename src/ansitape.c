@@ -583,18 +583,39 @@ int write_file(char *fn)
     errno = 0;
     fstat(fileno(fp), &sb);
     disk_file = (errno == 0) && (sb.st_mode & S_IFMT) == S_IFREG;
-    tcb.created = sb.st_ctime;
+    tcb.created = sb.st_mtime;
 
     if (!flag_rs && disk_file && main_rec_format == REC_VARIABLE) {
 	if (sb.st_size < READMAX || main_rec_size == 0) {
+	    /* Scan the file to find the longest line.  The record size
+	     * includes the 4-digit length prefix.  A file with no
+	     * newline at all is ONE record containing the whole file.
+	     * An empty file has no records at all (rec_size stays 0). */
+	    int cch;
+	    int saw_nl = FALSE;
+
 	    tcb.rec_size = 0;
 	    rlen = 4;		/* line length field */
-	    while (!feof(fp)) {
-                if (getc(fp) == '\n') {
+	    while ((cch = getc(fp)) != EOF) {
+		rlen++;
+		if (cch == '\n') {
 		    tcb.rec_size = max(tcb.rec_size, rlen);
 		    rlen = 4;	/* line length field */
-		} else
-		    rlen++;
+		    saw_nl = TRUE;
+		};
+	    };
+	    if (ferror(fp)) {
+		fprintf(stderr, "read error on %s - file skipped\n", fn);
+		clearerr(fp);
+		fclose(fp);
+		return END_OF_FILE;
+	    };
+	    if (rlen > 4) {
+		/* final line without terminating newline */
+		tcb.rec_size = max(tcb.rec_size, rlen);
+	    } else if (!saw_nl) {
+		/* empty file: no records to write */
+		tcb.rec_size = 0;
 	    };
 	    rewind(fp);
 	};
@@ -636,18 +657,30 @@ int write_record(FILE *fp)
     if (tcb.rec_format == REC_FIXED) {
 	rl = fread(linebuf, sizeof(char), tcb.rec_size, fp);
 	if (rl == 0) {
+	    if (ferror(fp)) {
+		fprintf(stderr, "read error on input - file may be incomplete\n");
+		clearerr(fp);
+	    };
 	    free(linebuf);
 	    return END_OF_FILE;
 	};
     } else {
-	/* format is variable-length records; the longest possible
-	 * line is rec_size - 4 data characters (the 4-digit prefix
-	 * counts towards rec_size) plus its newline, which
-	 * ansi_write() strips again. */
+	/* format is variable-length records.  rec_size < 4 means the
+	 * scan found no records (empty file): write nothing rather
+	 * than looping on zero-length reads. */
+	if (tcb.rec_size < 4) {
+	    free(linebuf);
+	    return END_OF_FILE;
+	};
+	/* the longest possible line is rec_size - 4 data characters
+	 * (the 4-digit prefix counts towards rec_size) plus its
+	 * newline, which ansi_write() strips again. */
 	bound = tcb.rec_size - 2;
-	if (bound < 1)
-	    bound = 1;
 	if (fgets(linebuf, bound, fp) == NULL) {
+	    if (ferror(fp)) {
+		fprintf(stderr, "read error on input - file may be incomplete\n");
+		clearerr(fp);
+	    };
 	    free(linebuf);
 	    return END_OF_FILE;
 	};

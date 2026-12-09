@@ -105,6 +105,11 @@ skipped), 8.5 (code correct: HDR1 = FIRST 17 chars; comment wrong),
 - Note: `t_wo94_append_validates_seekable` passes already (BSF on a pipe
   errors before any output); the "fail before consuming input" refinement
   lands with Phase 2.
+- After the 5.1/7.3 fix (`make test` and `make test-sanitize`): 13 passed,
+  14 expected failures, 0 failed, 0 stale.  New baseline tests:
+  t_b08b_variable_no_newline_at_all (3-byte file without any newline used
+  to loop forever too — 104 MB in 5 s), t_b08c_empty_file_is_empty_tapefile
+  (empty file = valid zero-block file section).
 
 ## Git commits
 
