@@ -31,8 +31,8 @@ each significant change.
 | 5  | Positioning/state: 9.1 skip, 9.2 state machine, 9.3 interactive, 9.4 final marks, 9.5 multi-volume | DONE (skip via FSF, decline fix, two marks, EOV tests) |
 | 6  | Error handling everywhere, exit statuses | DONE (tape_errors + status checks; tests b20/b21) |
 | 7  | Physical backend (mocked/source analysis only) | DONE (MTIOCGET validation, ioctl status, shim tests; EOT/variable-block documented as limitations) |
-| 8  | Raw cloning `-b mt=src dst` (only after correctness green) | PENDING |
-| 9  | Portability matrix + documentation | PENDING |
+| 8  | Raw cloning `-b mt=src dst` (only after correctness green) | DONE (commit 2316590) |
+| 9  | Portability matrix + documentation | DONE (4 combos × clang; gcc-on-macOS = clang, noted) |
 | —  | REPORT.md | PENDING |
 
 ## Decisions (work-order specific)

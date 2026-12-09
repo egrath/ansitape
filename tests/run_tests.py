@@ -347,7 +347,7 @@ def t_b11_binary_all_256_bytes(c):
     rc, _, err = c.run(["-cv", "rf=f", "rs=256", "cc=e", "mt=t.tap", "b.bin"])
     expect(rc == 0, "create rc=%d %s" % (rc, err))
     out = c.outdir()
-    rc, _, _ = c.run(["-x", "mt=t.tap"], cwd=out)
+    rc, _, _ = c.run(["-x", "mt=" + c.path("t.tap")], cwd=out)
     expect(rc == 0, "extract")
     expect(c.read(os.path.join("out", "b.bin")) == data, "all-256 round trip")
 
@@ -361,7 +361,7 @@ def t_b12_binary_record_endings(c):
     rc, _, err = c.run(["-cv", "rf=f", "rs=6", "cc=e", "mt=t.tap", "e.bin"])
     expect(rc == 0, "create rc=%d %s" % (rc, err))
     out = c.outdir()
-    rc, _, _ = c.run(["-x", "mt=t.tap"], cwd=out)
+    rc, _, _ = c.run(["-x", "mt=" + c.path("t.tap")], cwd=out)
     expect(rc == 0, "extract")
     expect(c.read(os.path.join("out", "e.bin")) == data, "record endings lost")
 
@@ -373,7 +373,7 @@ def t_b13_variable_circumflex_record(c):
     rc, _, err = c.run(["-cv", "mt=t.tap", "cf.txt"])
     expect(rc == 0, "create rc=%d %s" % (rc, err))
     out = c.outdir()
-    rc, _, _ = c.run(["-x", "mt=t.tap"], cwd=out)
+    rc, _, _ = c.run(["-x", "mt=" + c.path("t.tap")], cwd=out)
     expect(rc == 0, "extract")
     expect(c.read(os.path.join("out", "cf.txt")) == b"^^^^\nplain\n^^^^^^^^\n",
            "circumflex record mangled: %r" % c.read(os.path.join("out", "cf.txt")))
@@ -389,7 +389,7 @@ def t_b14_binary_sizes(c):
         rc, _, err = c.run(["-cv", "rf=f", "rs=512", "cc=e", "mt=t.tap", name])
         expect(rc == 0, "%d: create rc=%d %s" % (size, rc, err))
     out = c.outdir()
-    rc, _, _ = c.run(["-x", "mt=t.tap"], cwd=out)
+    rc, _, _ = c.run(["-x", "mt=" + c.path("t.tap")], cwd=out)
     expect(rc == 0, "extract")
     for size in (512, 513, 2048, 2560):
         name = "s%d.bin" % size
@@ -783,6 +783,130 @@ def t_c06_clone_device_dest_requires_w(c):
     expect(err, "no diagnostic")
 
 
+# --- WO 14.3: SIMH container edge cases ------------------------------
+
+def _ansi_frame(record_payloads):
+    """Wrap a minimal valid ANSI volume around the given data records."""
+    def rec(b):
+        n = len(b)
+        return struct.pack("<I", n) + b + (b"\0" if n % 2 else b"") + struct.pack("<I", n)
+
+    def lbl(x):
+        return rec(x.ljust(80).encode())
+
+    mark = b"\0" * 4
+    return (lbl("VOL1" + "VOL100" + " " * 70)
+            + lbl("HDR1" + "NAME".ljust(17) + "VOL100".ljust(6) + "000100010001" + "00"
+                  + " 00001" + " 00001" + " " + "000000" + "UNIXTAPEV2.1".ljust(13) + " " * 7)
+            + lbl("HDR2" + "D" + "02048" + "00020" + "0" + "0" + " " * 17 + " " * 2
+                  + " " + " " + "B" + " " * 11 + "00" + " " * 28)
+            + mark
+            + b"".join(rec(p) for p in record_payloads)
+            + mark
+            + lbl("EOF1" + "NAME".ljust(17) + "VOL100".ljust(6) + "000100010001" + "00"
+                  + " 00001" + " 00001" + " " + ("%06d" % len(record_payloads))
+                  + "UNIXTAPEV2.1".ljust(13) + " " * 7)
+            + mark + mark)
+
+
+def t_b23_simh_mismatched_metadata(c):
+    good = _ansi_frame([b"0009HELLO"])
+    bad = good[:-4] + struct.pack("<I", 1234)   # corrupt the LAST trailing word
+    c.write("t.tap", bad)
+    rc, _, err = c.run(["-t", "mt=t.tap"])
+    expect(rc != 0, "mismatched metadata silently accepted")
+    expect(err, "no diagnostic")
+
+
+def t_b24_simh_eom_marker(c):
+    # data followed by an explicit EOM marker must read cleanly
+    good = _ansi_frame([b"0009HELLO"])
+    c.write("t.tap", good + struct.pack("<I", 0xFFFFFFFF))
+    rc, _, err = c.run(["-t", "mt=t.tap"])
+    expect(rc == 0, "EOM marker rejected: rc=%d %s" % (rc, err))
+    out = c.outdir()
+    rc, _, _ = c.run(["-x", "mt=" + c.path("t.tap")], cwd=out)
+    expect(rc == 0, "extract with EOM rc=%d" % rc)
+    expect(c.read(os.path.join("out", "NAME")) == b"HELLO\n", "EOM extract wrong")
+
+
+def t_b25_simh_error_flagged_record(c):
+    # an error-flagged data record must be reported, not silently used
+    def rec(b, flag=False):
+        n = len(b) | (0x80000000 if flag else 0)
+        return struct.pack("<I", n) + b + (b"\0" if n % 2 else b"") + struct.pack("<I", n)
+
+    def lbl(x):
+        return rec(x.ljust(80).encode())
+
+    mark = b"\0" * 4
+    tainted = (lbl("VOL1" + "VOL100" + " " * 70)
+               + lbl("HDR1" + "NAME".ljust(17) + "VOL100".ljust(6) + "000100010001" + "00"
+                     + " 00001" + " 00001" + " " + "000000" + "UNIXTAPEV2.1".ljust(13) + " " * 7)
+               + lbl("HDR2" + "D" + "02048" + "00020" + "0" + "0" + " " * 17 + " " * 2
+                     + " " + " " + "B" + " " * 11 + "00" + " " * 28)
+               + mark + rec(b"0009HELLO", flag=True) + mark
+               + lbl("EOF1" + "NAME".ljust(17) + "VOL100".ljust(6) + "000100010001" + "00"
+                     + " 00001" + " 00001" + " " + "000001" + "UNIXTAPEV2.1".ljust(13) + " " * 7)
+               + mark + mark)
+    c.write("t.tap", tainted)
+    rc, _, err = c.run(["-x", "mt=t.tap"])
+    expect(rc != 0, "error-flagged record silently accepted")
+    expect(b"error-flagged" in err, "no explanation: %s" % err)
+
+
+def lbl_vol1():
+    return ("VOL1" + "VOL100" + " " * 70).ljust(80).encode()
+
+
+def lbl_hdr():
+    return ("HDR1" + "NAME".ljust(17) + "VOL100".ljust(6) + "000100010001" + "00"
+            + " 00001" + " 00001" + " " + "000000" + "UNIXTAPEV2.1".ljust(13)
+            + " " * 7).ljust(80).encode()
+
+
+def lbl_eof():
+    return ("EOF1" + "NAME".ljust(17) + "VOL100".ljust(6) + "000100010001" + "00"
+            + " 00001" + " 00001" + " " + "000001" + "UNIXTAPEV2.1".ljust(13)
+            + " " * 7).ljust(80).encode()
+
+
+def t_b26_simh_truncated_leading_word(c):
+    good = _ansi_frame([b"0009HELLO"])
+    c.write("t.tap", good[:-30])   # cut inside the trailing structures
+    rc, _, err = c.run(["-t", "mt=t.tap"])
+    expect(rc != 0, "truncated image silently accepted")
+    expect(err, "no diagnostic")
+
+
+def t_b27_simh_invalid_length(c):
+    # an error flag with zero length is meaningless: reject (the record
+    # must sit inside the volume where it is actually read)
+    def rec(b, flag=False):
+        n = len(b) | (0x80000000 if flag else 0)
+        return struct.pack("<I", n) + b + (b"\0" if n % 2 else b"") + struct.pack("<I", n)
+
+    def lbl(x):
+        return rec(x.ljust(80).encode())
+
+    mark = b"\0" * 4
+    c.write("t.tap", (lbl("VOL1" + "VOL100" + " " * 70)
+                      + lbl("HDR1" + "NAME".ljust(17) + "VOL100".ljust(6)
+                            + "000100010001" + "00" + " 00001" + " 00001" + " "
+                            + "000000" + "UNIXTAPEV2.1".ljust(13) + " " * 7)
+                      + lbl("HDR2" + "D" + "02048" + "00020" + "0" + "0"
+                            + " " * 17 + " " * 2 + " " + " " + "B" + " " * 11
+                            + "00" + " " * 28)
+                      + mark + rec(b"", flag=True) + mark
+                      + lbl("EOF1" + "NAME".ljust(17) + "VOL100".ljust(6)
+                            + "000100010001" + "00" + " 00001" + " 00001" + " "
+                            + "000001" + "UNIXTAPEV2.1".ljust(13) + " " * 7)
+                      + mark + mark))
+    rc, _, err = c.run(["-x", "mt=t.tap"])
+    expect(rc != 0, "invalid zero-length error record accepted")
+    expect(err, "no diagnostic")
+
+
 ALL_TESTS = [
     t_b01_text_roundtrip,
     t_b02_create_stdout_equals_file,
@@ -816,6 +940,11 @@ ALL_TESTS = [
     t_c04_clone_same_file_rejected,
     t_c05_clone_malformed_source,
     t_c06_clone_device_dest_requires_w,
+    t_b23_simh_mismatched_metadata,
+    t_b24_simh_eom_marker,
+    t_b25_simh_error_flagged_record,
+    t_b26_simh_truncated_leading_word,
+    t_b27_simh_invalid_length,
     t_wo83_historical_date,
     t_wo66_append_truncates_stale,
     t_wo55_no_path_traversal,
