@@ -218,3 +218,85 @@ create, extract all, quoted wildcard, -xq with 'y' (extracts) and 'n'
 (skips), -xf to stdout piped into cmp, append + relist, fixed binary
 create/extract byte-compare, piped listing.  All pass; build still
 warning-free.
+
+Thu 09 Dec 2026 — WORKORDER.md executed (Phases 0–9)
+-----------------------------------------------------
+WORKORDER.md arrived as the engineering specification for a correctness/
+reliability effort.  Plan mode: AGENTS.md + WORKORDER.md read in full;
+repo state inspected (git: single `initial` commit, remote present, no
+pushes allowed); every runtime finding independently verified with
+sandbox ASAN/UBSAN builds BEFORE implementation (empty-input infinite
+loop 184 MB/10 s; ansi_write 2045-byte overflow past the 2048 block;
+2560→4096 fixed padding corruption; cc=e empty-record truncation;
+pre-2000 date garbage; append stale bytes; ../evil.txt traversal;
+malformed-HDR2 silent empty extraction; -q decline extracting label
+garbage).  Policy decisions D14–D16 confirmed with the user (-w
+overwrite flag; -b mt=src dst clone syntax; tracked expected-fail
+list).  See PROGRESS.md for the full verification log.
+
+Build mode execution, commit by commit:
+  f9c86af Phase 0: tests/simhtape.py (independent SIMH parser, zero
+          shared code), tests/run_tests.py harness (per-test temp dirs,
+          timeouts, output caps, exit-status and stderr assertions,
+          EXPECTED_FAILS registry), Makefile targets test,
+          test-sanitize (ASAN+UBSAN), later test-ebcdic and test-mtio
+          (mocked backend via tests/mtio_shim/sys/mtio.h).
+  479d1e3 Phase 1a: record-size scan rewritten (getc/ferror aware,
+          newline counted per cc mode, unterminated final lines,
+          empty files = valid zero-block sections); kills both
+          infinite loops.
+  c285a7d Phase 1b: strtol CLI validation, ranges, conflicting ops,
+          unknown keys = errors, rs>bs and bs%rs cross rules, all
+          validated before the tape is opened.
+  4715b4f Phase 1c: ansi_write validates prefix+data+offset against an
+          empty block; write results checked; tape_errors drives the
+          exit status.
+  7e7b697 Phase 1d: safe_output_file (absolute/..: /control chars/
+          trailing-slash rejected, O_EXCL, O_NOFOLLOW); -w key letter;
+          man page + examples documented.
+  d105636 Phase 2: explicit T_READ_* result protocol; trailing metadata
+          validated; truncation classes; EOM marker; flagged records
+          diagnosed; skip_bytes status; image_backward validates
+          offsets and returns -1 (no exit-from-library); tape_truncate
+          (ftruncate) after append; needs_seek at open; write_full
+          zero-write = ENOSPC; tape_close status folded into exit;
+          two-mark logical EOV (ISO 1001); skip_past_marks replaced by
+          backend FSF (WO 9.1).
+  1c85bce Phase 3: block-aware D-format parser (strict 4-digit prefix,
+          length vs block and HDR2 size, no spanning, ^ only as
+          padding); empty records valid in all cc modes; fixed format
+          short final blocks + reader serves partial final records
+          (lossless binary round trips); only '\n' stripped under
+          cc=i; IBM V format rejected explicitly (read+write).
+  0a6b216 Phase 4: ansi_date_field (bYYDDD, 1-based day, blank
+          unspecified, time_t, gmtime checked, mtime); scan_labels
+          full validation with field_num (no stale TCB; density parsed
+          as a digit fixing the append label shift; trailers parse the
+          block count); mount_tape direct-field parsing; 80-byte label
+          assertion + identifier renames in ansitape.h; block offset
+          skipped on read; >80-char filenames rejected; comments
+          corrected to ISO 1001.
+  dd3e9e7 Phases 5+6: decline-advances fix; yes_or_no fails explicitly
+          when stdin is busy and no tty; next_volume scriptable via
+          stdin (tape on a file) with explicit failure otherwise; EOV
+          continuation synthetic tests; fwrite/fflush/fclose checked;
+          remaining tape_space checks; broken-pipe and unwritable-dir
+          tests.
+  2316590 Phase 8: tape_clone in tapedio.c (verbatim logical record
+          transfer; byte-identical image copies; device sources
+          sequential with double-mark EOT; same-inode rejection; -w
+          for physical destinations; failed clones remove self-created
+          partial destinations); -b CLI.
+  f5e18f1 Phase 9: man page (records/newline policy, -b, EXIT STATUS,
+          limitations: no automatic multi-volume writing, HDR3 spaces,
+          IBM V unsupported, variable-block prerequisite, clone
+          semantics); examples.txt clone section; four-combo
+          portability matrix built and tested.
+  64eaa96 §14.3 SIMH container tests (mismatch, EOM, error flag,
+          truncation, invalid length).
+  c742b8d REPORT.md (the engineering report) + bookkeeping.
+
+Final state: 46 tests, 46 passing, 0 expected failures, 0 stale, in all
+four build flavors (normal, ASAN+UBSAN, EBCDIC, mocked-mtio); zero
+compiler warnings; 14 commits; nothing pushed.  REPORT.md is the
+completion deliverable.
