@@ -208,7 +208,6 @@ void read_file(void);
 int safe_output_file(const char *name, int overwrite, FILE **fpp);
 int ansi_open(int mode);
 int ansi_read(char bufp[], int bufl);
-int ansi_getc(void);
 int ansi_write(char rec[], int len);
 int ansi_close(void);
 void next_volume(void);
@@ -661,6 +660,15 @@ int write_file(char *fn)
 	return END_OF_FILE;
     };
 
+    if (ibm_format && main_rec_format == REC_VARIABLE) {
+	fprintf(stderr,
+		"IBM variable-length records are not supported (use rf=f) - %s skipped\n",
+		fn);
+	tape_errors++;
+	fclose(fp);
+	return END_OF_FILE;
+    };
+
     strncpy(tcb.unix_filename, tail(fn), 80);
     tcb.unix_filename[80] = '\0';
     if (verbose)
@@ -825,8 +833,12 @@ void read_volume_set(void)
 	if (extract) {
 	    if (query) {
                 fprintf(stderr, "x  %s ? ", tcb.unix_filename);
-		if (!yes_or_no())
+		if (!yes_or_no()) {
+		    /* Declining must still advance to the next file:
+		     * skip this file's data and read its trailers. */
+		    ansi_close();
 		    continue;
+		};
 	    };
 	    if (verbose)
                 fprintf(stderr, "x  %-17s", tcb.unix_filename);
@@ -957,7 +969,7 @@ void read_file(void)
 	fp = stdout;
     }
 
-    while ((reclen = ansi_read(record, max_reclen)) != 0) {
+    while ((reclen = ansi_read(record, max_reclen)) >= 0) {
 	if (!skip) {
 	   fwrite(record, sizeof(char), reclen, fp);
 	}
@@ -995,7 +1007,8 @@ int ansi_open(int mode)
 	err = read_labels();
 	if (err != TOP_OF_FILE)
 	    return err;
-	scan_labels();
+	if (scan_labels() != 0)
+	    return END_OF_SET;  /* diagnosed: unsupported/malformed labels */
     } else {
 	/* We are writing a tape. */
 	tcb.reel_switch = FALSE;
@@ -1021,103 +1034,190 @@ int ansi_open(int mode)
 
 
 /*
- * ANSI_READ.  Read in a record from an buffered, open tape file. We
- * assume that nothing perverted has happened, like the recordsize
- * being longer than the buffersize. We do automatic reel switching if
- * needed. Return is number of charcters read, or END_OF_TAPE.
+ * ANSI_READ.  Read one logical record from the buffered, open tape
+ * file.  Returns: > 0 the number of bytes placed in bufp (including
+ * the newline appended for implied carriage control); 0 = a valid
+ * empty logical record; -1 = logical end of file.  Malformed records
+ * are diagnosed and fail the run; they are never silently skipped.
+ * Automatic reel switching happens for EOV-continued files.
+ *
+ * The parser is block-aware: ANSI D-format records never span
+ * physical blocks, '^' is recognized only as inter-record block
+ * padding, and the four-digit length prefix must be entirely decimal
+ * and within the block and the HDR2 record size.
  */
+
+static int ansi_next_block(void);	/* refill, handle marks/EOV */
+static int record_error(char *msg);	/* diagnose malformed input */
 
 int ansi_read(char bufp[], int bufl)
 {
-    char	    rl[5];
-    int 	    read_min,
-		    read_count;
-    int 	    c;
+    int read_min, read_count;
+    int cch, i, n, blkpos;
 
     if (tcb.eof || !tcb.open)
-	return 0;
+	return -1;
 
-    read_min = (tcb.rec_format == REC_VARIABLE) ? 4
-	: tcb.rec_size;
+    if (tcb.rec_format == REC_FIXED) {
+	read_min = tcb.rec_size;
+	if (tcb.next >= tcb.char_count) {
+	    /* refill below via the data loop's first access */
+	} else if (tcb.next + read_min > tcb.char_count) {
+	    /* short final block: serve the remainder as the file's
+	     * last, underpadded record instead of discarding it */
+	    read_min = tcb.char_count - tcb.next;
+	};
+    } else {
+	/* ANSI D format: skip '^' block padding, then a strict
+	 * four-digit decimal length prefix. */
+	for (;;) {
+	    if (tcb.eof || !tcb.open)
+		return -1;
+	    if (tcb.next >= tcb.char_count) {
+		if (ansi_next_block() < 0)
+		    return -1;
+		continue;
+	    };
+	    cch = (unsigned char) tcb.buffer[tcb.next];
+	    if (cch == '^') {
+		tcb.next++;		/* block padding */
+		continue;
+	    };
+	    break;
+	};
 
-    if (tcb.next + read_min > tcb.char_count) {
-	while (tcb.next < tcb.char_count)
-	    ansi_getc();
+	blkpos = tcb.next;
+	n = 0;
+	for (i = 0; i < 4; i++) {
+	    if (tcb.next >= tcb.char_count)
+		return record_error("length prefix crosses block boundary");
+	    cch = (unsigned char) tcb.buffer[tcb.next++];
+	    if (!isdigit(cch))
+		return record_error("length prefix is not decimal");
+	    n = n * 10 + (cch - '0');
+	};
+	if (n < 4)
+	    return record_error("record length below the 4-digit prefix");
+	if (n > tcb.blk_size)
+	    return record_error("record length exceeds the block size");
+	if (tcb.rec_size >= 4 && n > tcb.rec_size)
+	    return record_error("record longer than the HDR2 record size");
+	if (n > tcb.char_count - blkpos)
+	    return record_error("record crosses the block boundary");
+	read_min = n - 4;
+	/* the payload is contiguous in the block: copy it wholesale */
+	read_count = read_min;
+	if (read_count > bufl)
+	    read_count = bufl;
+	memcpy(bufp, &tcb.buffer[tcb.next], read_count);
+	tcb.next += read_min;
+	bufp += read_count;
+	bufl -= read_count;
+	if (bufl > 0 && tcb.car_control == CC_IMPLIED) {
+	    *(bufp++) = '\n';
+	    bufl--;
+	    read_count++;
+	};
+	if (bufl > 0)
+	    *bufp = '\0';
+	return read_count;
     };
 
-    if (tcb.rec_format == REC_VARIABLE) {
-	do {
-	    rl[0] = ansi_getc();
-	} while (!isdigit((unsigned char) rl[0]) && !tcb.eof);
-	rl[1] = ansi_getc();
-	rl[2] = ansi_getc();
-	rl[3] = ansi_getc();
-        rl[4] = '\0';
-	read_min = atoi(rl) - 4;
-    };
-
-    if (tcb.eof)
-	return 0;
-
+    /* fixed format: copy the record (which never spans blocks) */
     read_count = 0;
-    for (; bufl && read_count < read_min && !tcb.eof;) {
-	c = ansi_getc();
-	if (c < 0)
-	    break;		/* end of file marker, not data */
-	*(bufp++) = c;
-	bufl--, read_count++;
-    }
+    for (; bufl > 0 && read_count < read_min;) {
+	int avail;
 
-    if (bufl && tcb.car_control == CC_IMPLIED) {
-        *(bufp++) = '\n';
-	bufl--, read_count++;
+	if (tcb.next >= tcb.char_count) {
+	    if (ansi_next_block() < 0)
+		break;		/* eof: short final record served */
+	};
+	avail = tcb.char_count - tcb.next;
+	if (avail > read_min - read_count)
+	    avail = read_min - read_count;
+	if (avail > bufl)
+	    avail = bufl;
+	memcpy(bufp, &tcb.buffer[tcb.next], avail);
+	tcb.next += avail;
+	bufp += avail;
+	read_count += avail;
+	bufl -= avail;
     };
-    if (bufl)
-        *bufp = '\0';
+
+    if (bufl > 0 && tcb.car_control == CC_IMPLIED) {
+	*(bufp++) = '\n';
+	bufl--;
+	read_count++;
+    };
+    if (bufl > 0)
+	*bufp = '\0';
 
     return read_count;
 }
 
 
-/* Read a single character from the tape buffer. */
+/*
+ * Refill the block buffer.  A tape mark or end of medium after the
+ * data ends the file; an EOV label set switches to the continuation
+ * volume transparently.  Returns the block length or -1 at end of
+ * file / after a diagnosed error.
+ */
 
-int ansi_getc(void)
+static int ansi_next_block(void)
 {
-    int 	    err;
+    int r;
+    int err;
 
-retry:
-    if (tcb.eof)
-	return -1;		/* end of file marker; data bytes are 0..255 */
-
-    if (tcb.buffer && tcb.open) {
-	if (tcb.char_count <= tcb.next) {
-	    int r;
-
-	    r = read_tape(tcb.buffer, tcb.blk_size);
-	    if (r <= 0)
-		goto do_eof;	/* tape mark, EOM or diagnosed error */
+    for (;;) {
+	if (tcb.buffer == NULL) {
+	    tcb.buffer = malloc(tcb.blk_size);
+	    if (tcb.buffer == NULL) {
+		fprintf(stderr, "out of memory for tape block\n");
+		tape_errors++;
+		tcb.eof = TRUE;
+		tcb.open = FALSE;
+		return -1;
+	    };
+	    tcb.next = 0;
+	    tcb.char_count = 0;
+	};
+	r = read_tape(tcb.buffer, tcb.blk_size);
+	if (r > 0) {
 	    tcb.next = 0;
 	    tcb.char_count = r;
+	    return r;
 	};
-	return (unsigned char) tcb.buffer[tcb.next++];
+	if (r == 0 || r == T_READ_EOM) {
+	    /* Data ended: the trailer labels belong to whoever ends
+	     * the file - consume them here, exactly once. */
+	    tcb.eof = TRUE;
+	    tcb.open = FALSE;
+	    err = read_labels();
+	    if (err == END_OF_TAPE) {
+		next_volume();
+		tcb.eof = FALSE;
+		tcb.open = TRUE;
+		continue;	/* first data block of the next volume */
+	    };
+	    return -1;
+	};
+	/* read_tape has diagnosed and counted the medium/format error */
+	tcb.eof = TRUE;
+	tcb.open = FALSE;
+	return -1;
     };
+}
 
-    if (!tcb.buffer) {
-	tcb.buffer = malloc(tcb.blk_size);
-	tcb.next = 0;
-	goto retry;
-    }
 
-do_eof:
+/* Diagnose a malformed logical record and end the file. */
+
+static int record_error(char *msg)
+{
+    fprintf(stderr, "malformed ANSI record: %s\n", msg);
+    tape_errors++;
     tcb.eof = TRUE;
     tcb.open = FALSE;
-    err = read_labels();
-    if (err == END_OF_TAPE) {
-	next_volume();
-	tcb.eof = FALSE;
-	tcb.open = TRUE;
-    }
-    goto retry;
+    return -1;
 }
 
 
@@ -1143,8 +1243,7 @@ int ansi_write(char rec[], int len)
         fill(tcb.buffer, tcb.blk_size, '^');
     };
 
-    if (tcb.car_control == CC_IMPLIED && len > 0 &&
-	iscntrl((unsigned char) rec[len - 1]))
+    if (tcb.car_control == CC_IMPLIED && len > 0 && rec[len - 1] == '\n')
         rec[--len] = '\0';
 
     /* The record must fit into an EMPTY block: prefix, data and the
@@ -1208,13 +1307,21 @@ int ansi_close(void)
 
     if (tcb.rw_mode == FWRITE) {
 	if (tcb.next > tcb.blk_offset) {
-	    /* Write the tail block padded out to full size (with the
-	     * usual '^' fill), so every block on the tape ends on a
-	     * record boundary and readers never lose a trailing
-	     * partial record. */
-	    write_tape(tcb.buffer, tcb.blk_size);
+	    /* Variable-format blocks are padded to full size with '^'
+	     * (the standard filler readers skip by record length).
+	     * Fixed-format files end with a short final block: fixed
+	     * records carry no length prefix, so padding would be
+	     * indistinguishable from data (and would corrupt binary
+	     * round trips). */
+	    int wlen = (tcb.rec_format == REC_FIXED) ? tcb.next
+			     : tcb.blk_size;
+	    if (write_tape(tcb.buffer, wlen) < 0) {
+		fprintf(stderr, "error writing final tape block\n");
+		tape_errors++;
+	    } else {
+		tcb.blk_count++;
+	    };
 	    tcb.next = tcb.blk_offset;
-	    tcb.blk_count++;
 	};
 	if (tape_space(T_WEOF, 1) != 0) {
 	    fprintf(stderr, "error writing tape mark after data\n");
@@ -1442,8 +1549,12 @@ int scan_labels(void)
 	   &tcb.car_control,
 	   &tcb.blk_offset);
 
-    if (tcb.ibm_format && hdr2.recfmt == IBM_VARIABLE)
-	tcb.rec_format = REC_VARIABLE;
+    if (tcb.rec_format != REC_FIXED && tcb.rec_format != REC_VARIABLE) {
+	fprintf(stderr, "unsupported record format '%c' in HDR2\n",
+		tcb.rec_format);
+	tape_errors++;
+	return -1;
+    };
 
     memset(tcb.unix_filename, 0, sizeof(tcb.unix_filename));
     {
@@ -1511,10 +1622,6 @@ void make_labels(int type)
 	    tcb.blk_offset,
 	    IGN);
     upstring(scratch, (char *) &hdr2, sizeof(hdr2));
-
-    /* IBM uses different code for variable-length records. */
-    if (tcb.ibm_format && tcb.rec_format == REC_VARIABLE)
-	hdr2.recfmt = IBM_VARIABLE;
 
     if (!tcb.ibm_format && !no_hdr3) {
         sprintf(scratch, "%3s3%76c",
@@ -1814,8 +1921,10 @@ int yes_or_no(void)
     if (user == NULL) {
 	/* Standard input is not always ours to read: with -f it may
 	 * carry file data, and with the tape on standard input it
-	 * carries the tape image itself.  In those cases take answers
-	 * from the terminal instead. */
+	 * carries the tape image itself.  In those cases answers must
+	 * come from the terminal; if none exists, fail explicitly
+	 * rather than reading confirmation responses from the tape
+	 * data stream. */
 	int 	    stdin_busy = FALSE;
 
 	if (flag_stdio)
@@ -1825,8 +1934,11 @@ int yes_or_no(void)
 
 	if (stdin_busy) {
 	    user = fopen("/dev/tty", "r");
-	    if (user == NULL)
-		user = stdin;	/* last resort (1986 behavior) */
+	    if (user == NULL) {
+		fprintf(stderr,
+			"no terminal available for confirmation - aborting\n");
+		exit(EXIT_FAILURE);
+	    };
 	} else {
 	    user = stdin;
 	};

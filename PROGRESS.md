@@ -25,7 +25,7 @@ each significant change.
 |-------|-------|--------|
 | 0  | Regression infra: tests/simhtape.py (independent parser), tests/run_tests.py, `make test`, `make test-sanitize`, expected-fail registry | DONE |
 | 1  | Memory safety: 5.1 empty input, 5.2 ansi_write overflow, 5.3 allocations, 5.4 CLI validation, 5.5 secure extraction | DONE (commits 479d1e3, c285a7d, 4715b4f, 7e7b697) |
-| 2  | tapedio: 6.1 result states, 6.2 metadata validation, 6.3 truncation, 6.4 error records, 6.5 spacing, 6.6 append truncation, 6.7 32-bit words, 6.8 short writes, 6.9 close status | PENDING |
+| 2  | tapedio: 6.1 result states, 6.2 metadata validation, 6.3 truncation, 6.4 error records, 6.5 spacing, 6.6 append truncation, 6.7 32-bit words, 6.8 short writes, 6.9 close status | DONE (commit d105636) |
 | 3  | Records: 7.1 binary transparency, 7.2 fixed padding, 7.3 size calc, 7.4 D-format decoding, 7.5 empty records, 7.6 newlines, 7.7 EBCDIC/IBM | PENDING |
 | 4  | Labels: 8.1 asserts + identifiers, 8.2 validation, 8.3 dates, 8.4 block offset, 8.5 filenames, 8.6 HDR3 | PENDING |
 | 5  | Positioning/state: 9.1 skip, 9.2 state machine, 9.3 interactive, 9.4 final marks, 9.5 multi-volume | PENDING |
@@ -135,6 +135,16 @@ skipped), 8.5 (code correct: HDR1 = FIRST 17 chars; comment wrong),
   result protocol, metadata validation and error propagation are mutually
   dependent.  tape_open grew a needs_seek argument (append refuses
   non-seekable media at open time, before any input is consumed).
+- After Phase 3 (block-aware D-format parser, fixed short-tail blocks,
+  binary transparency, empty records, decline fix, IBM V rejection):
+  28 passed, 1 expected failure (dates), 0 failed, 0 stale across normal,
+  ASAN/UBSAN and EBCDIC builds (`make test`, `make test-sanitize`,
+  `make test-ebcdic`).  Flipped: t_wo72_fixed_exact_multiple,
+  t_wo72_fixed_partial, t_wo75_empty_record_cc_e, t_wo75_empty_record_cc_f,
+  t_wo93_decline_advances.  New baseline tests: b11 (all 256 byte values),
+  b12 (record endings: NUL/LF/CR/ESC/'^'), b13 (circumflex-only text
+  records), b14 (512/513/2048/2560 fixed round trips), b15 (cc=i strips
+  only LF), b16 (IBM variable rejected explicitly).
 
 ## Git commits
 

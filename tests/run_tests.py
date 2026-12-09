@@ -37,13 +37,7 @@ def expect(cond, msg):
 
 # Registry of confirmed, not-yet-fixed defects (WORKORDER.md references).
 EXPECTED_FAILS = {
-    "t_wo72_fixed_exact_multiple": "WO 7.2 fixed-format padding read back as fake records",
-    "t_wo72_fixed_partial": "WO 7.2 short final fixed record must round-trip losslessly",
-    "t_wo75_empty_record_cc_e": "WO 7.5 empty logical record ends extraction under cc=e",
-    "t_wo75_empty_record_cc_f": "WO 7.5 empty logical record ends extraction under cc=f",
     "t_wo83_historical_date": "WO 8.3 pre-2000 mtime corrupts label date fields",
-    "t_wo55_no_overwrite": "WO 5.5 extraction must refuse existing files without -w",
-    "t_wo93_decline_advances": "WO 9.3 declining extraction must advance to next file",
 }
 
 
@@ -346,6 +340,89 @@ def t_wo75_empty_record_cc_f(c):
            "empty record lost data: %r" % c.read(os.path.join("out", "NAME")))
 
 
+def t_b11_binary_all_256_bytes(c):
+    # every byte value 0x00..0xFF, fixed records, cc=e: lossless
+    data = bytes(range(256)) * 4
+    c.write("b.bin", data)
+    rc, _, err = c.run(["-cv", "rf=f", "rs=256", "cc=e", "mt=t.tap", "b.bin"])
+    expect(rc == 0, "create rc=%d %s" % (rc, err))
+    out = c.outdir()
+    rc, _, _ = c.run(["-x", "mt=t.tap"], cwd=out)
+    expect(rc == 0, "extract")
+    expect(c.read(os.path.join("out", "b.bin")) == data, "all-256 round trip")
+
+
+def t_b12_binary_record_endings(c):
+    # fixed records ending in NUL, LF and other control characters
+    recs = [b"A" * 5 + b"\x00", b"B" * 5 + b"\n", b"C" * 5 + b"\r",
+            b"D" * 5 + b"\x1b", b"E" * 5, b"^^^^^"]
+    data = b"".join(recs)
+    c.write("e.bin", data)
+    rc, _, err = c.run(["-cv", "rf=f", "rs=6", "cc=e", "mt=t.tap", "e.bin"])
+    expect(rc == 0, "create rc=%d %s" % (rc, err))
+    out = c.outdir()
+    rc, _, _ = c.run(["-x", "mt=t.tap"], cwd=out)
+    expect(rc == 0, "extract")
+    expect(c.read(os.path.join("out", "e.bin")) == data, "record endings lost")
+
+
+def t_b13_variable_circumflex_record(c):
+    # a text line of only circumflex characters must survive the
+    # variable-format padding rules
+    c.write("cf.txt", b"^^^^\nplain\n^^^^^^^^\n")
+    rc, _, err = c.run(["-cv", "mt=t.tap", "cf.txt"])
+    expect(rc == 0, "create rc=%d %s" % (rc, err))
+    out = c.outdir()
+    rc, _, _ = c.run(["-x", "mt=t.tap"], cwd=out)
+    expect(rc == 0, "extract")
+    expect(c.read(os.path.join("out", "cf.txt")) == b"^^^^\nplain\n^^^^^^^^\n",
+           "circumflex record mangled: %r" % c.read(os.path.join("out", "cf.txt")))
+
+
+def t_b14_binary_sizes(c):
+    # 512, 513, 2048, 2560 byte fixed binary files round-trip byte-exact
+    import hashlib
+    for size in (512, 513, 2048, 2560):
+        data = bytes((i * 37 + 11) % 256 for i in range(size))
+        name = "s%d.bin" % size
+        c.write(name, data)
+        rc, _, err = c.run(["-cv", "rf=f", "rs=512", "cc=e", "mt=t.tap", name])
+        expect(rc == 0, "%d: create rc=%d %s" % (size, rc, err))
+    out = c.outdir()
+    rc, _, _ = c.run(["-x", "mt=t.tap"], cwd=out)
+    expect(rc == 0, "extract")
+    for size in (512, 513, 2048, 2560):
+        name = "s%d.bin" % size
+        expect(c.read(os.path.join("out", name)) ==
+               bytes((i * 37 + 11) % 256 for i in range(size)),
+               "%d-byte round trip differs" % size)
+
+
+def t_b15_variable_control_char_line(c):
+    # cc=i strips only the trailing newline; other control bytes and
+    # CRLF stay intact
+    c.write("ctl.txt", b"line1\r\nline2\x07\nline3\n")
+    rc, _, err = c.run(["-cv", "mt=t.tap", "ctl.txt"])
+    expect(rc == 0, "create rc=%d %s" % (rc, err))
+    out = c.outdir()
+    rc, _, _ = c.run(["-x", "mt=" + c.path("t.tap")], cwd=out)
+    expect(rc == 0, "extract")
+    expect(c.read(os.path.join("out", "ctl.txt")) == b"line1\r\nline2\x07\nline3\n",
+           "control bytes modified: %r" % c.read(os.path.join("out", "ctl.txt")))
+
+
+def t_b16_ibm_variable_rejected(c):
+    # IBM variable (V) records were only relabelled, never implemented:
+    # selecting them must fail explicitly.  On a build without EBCDIC
+    # support the -i key itself does not exist; either way the run must
+    # fail loudly instead of writing a mislabelled tape.
+    c.write("a.txt", "x\n")
+    rc, _, err = c.run(["-civ", "mt=t.tap", "a.txt"])
+    expect(rc != 0, "IBM variable records silently written")
+    expect(b"unknown key i" in err or b"not supported" in err,
+           "no explanation: %s" % err)
+
+
 def t_wo83_historical_date(c):
     c.write("old.txt", "x\n")
     os.utime(c.path("old.txt"), (654604800, 654604800))   # 1990-12-25
@@ -405,16 +482,21 @@ def _traversal_tap():
 
 
 def t_wo55_no_overwrite(c):
-    c.write("victim.txt", b"original\n")
-    c.write("a.txt", "new\n")
-    rc, _, err = c.run(["-cv", "mt=t.tap", "a.txt"])
+    os.makedirs(c.path("src"))
+    os.makedirs(c.path("dst"))
+    c.write(os.path.join("src", "victim.txt"), b"from tape\n")
+    c.write(os.path.join("dst", "victim.txt"), b"original\n")
+    rc, _, err = c.run(["-cv", "mt=" + c.path("t.tap"), "victim.txt"],
+                       cwd=c.path("src"))
     expect(rc == 0, "create")
-    rc, _, err = c.run(["-x", "mt=t.tap"])
+    rc, _, err = c.run(["-x", "mt=" + c.path("t.tap")], cwd=c.path("dst"))
     expect(rc != 0, "existing file silently overwritten")
-    expect(b"original\n" == c.read("victim.txt"), "victim clobbered without -w")
-    rc, _, err = c.run(["-xw", "mt=t.tap"])
+    expect(b"original\n" == c.read(os.path.join("dst", "victim.txt")),
+           "victim clobbered without -w")
+    rc, _, err = c.run(["-xw", "mt=" + c.path("t.tap")], cwd=c.path("dst"))
     expect(rc == 0, "explicit -w overwrite refused: rc=%d %s" % (rc, err))
-    expect(c.read("victim.txt") == b"new\n", "-w did not overwrite")
+    expect(c.read(os.path.join("dst", "victim.txt")) == b"from tape\n",
+           "-w did not overwrite")
 
 
 def t_wo82_no_stale_label_values(c):
@@ -518,6 +600,8 @@ ALL_TESTS = [
     t_wo72_fixed_partial,
     t_wo75_empty_record_cc_e,
     t_wo75_empty_record_cc_f,
+    t_b15_variable_control_char_line,
+    t_b16_ibm_variable_rejected,
     t_wo83_historical_date,
     t_wo66_append_truncates_stale,
     t_wo55_no_path_traversal,

@@ -116,6 +116,11 @@ test-sanitize:
 		CFLAGS="$(CFLAGS) $(TESTFLAGS)" build/asan/ansitape
 	python3 tests/run_tests.py build/asan/ansitape
 
+test-ebcdic:
+	$(MAKE) --no-print-directory BUILD=build/ebcdic EBCDIC=-DEBCDIC \
+		build/ebcdic/ansitape
+	python3 tests/run_tests.py build/ebcdic/ansitape
+
 install: $(BIN)
 	mkdir -p $(BINDIR)
 	cp $(BIN) $(BINDIR)/ansitape
@@ -126,4 +131,4 @@ install: $(BIN)
 	else cp src/ansitape.5.tbl $(MANDIR)/man5/ansitape.5; \
 	fi
 
-.PHONY: all clean install docs test test-sanitize
+.PHONY: all clean install docs test test-sanitize test-ebcdic
