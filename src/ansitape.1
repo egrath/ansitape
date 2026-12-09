@@ -4,7 +4,7 @@
 .SH NAME
 ansitape \- ANSI-standard magtape label program
 .SH SYNOPSIS
-\fIansitape \fPtxrc[vqfaei3]
+\fIansitape \fPtxrc[wvqfaei3]
 [mt=\fIdevice-or-image\fP]
 .RS +0.5i
 .br
@@ -115,6 +115,17 @@ This option implies \fIr\fP.
 .I x
 Extract all files from the tape.  Files are placed in the current directory.
 Protection is r/w to everyone, modified by the current \fIumask(2)\fP.
+An existing file is never overwritten: the extraction of that file
+fails with a diagnostic and a nonzero exit status unless the
+.B w
+key letter is given.
+.TP 6
+.I w
+Allow extraction to overwrite existing files.  Without
+.BR w ,
+.I ansitape
+refuses to replace an existing file, skips it, and reports failure.
+Overwriting an existing symbolic link is never done implicitly.
 .TP 6
 .I t
 List all of the names on the tape.

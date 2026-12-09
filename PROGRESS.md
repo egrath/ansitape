@@ -117,6 +117,12 @@ skipped), 8.5 (code correct: HDR1 = FIRST 17 chars; comment wrong),
   newlines per carriage-control mode (cc=i strips, cc=e/f keep), so
   cc=e lines exactly filling a block are correctly rejected as too big,
   and write_file marks tape_errors for the exit status.
+- After 5.5 (secure extraction): 16 passed, 11 expected failures, 0 failed,
+  0 stale (both flavors).  safe_output_file() rejects absolute paths, ".."
+  components, embedded control characters, trailing '/', existing files
+  (O_EXCL) and symlinks (O_NOFOLLOW) on extraction; -w re-enables overwriting.
+  Baseline tests now extract into a fresh out/ subdirectory (the harness
+  Case.outdir()).  Path-traversal test removed from the registry (passes).
 
 ## Git commits
 

@@ -43,7 +43,6 @@ EXPECTED_FAILS = {
     "t_wo75_empty_record_cc_f": "WO 7.5 empty logical record ends extraction under cc=f",
     "t_wo83_historical_date": "WO 8.3 pre-2000 mtime corrupts label date fields",
     "t_wo66_append_truncates_stale": "WO 6.6 append must truncate obsolete trailing data",
-    "t_wo55_no_path_traversal": "WO 5.5 extraction must reject traversal names",
     "t_wo55_no_overwrite": "WO 5.5 extraction must refuse existing files without -w",
     "t_wo82_no_stale_label_values": "WO 8.2 malformed HDR2 must fail explicitly",
     "t_wo93_decline_advances": "WO 9.3 declining extraction must advance to next file",
@@ -80,14 +79,14 @@ class Case:
         except OSError:
             return None
 
-    def run(self, args, stdin=None, timeout=TIMEOUT, cap=OUTPUT_CAP):
+    def run(self, args, stdin=None, timeout=TIMEOUT, cap=OUTPUT_CAP, cwd=None):
         try:
             proc = subprocess.run(
                 [self.binary] + args,
                 input=stdin,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                cwd=self.dir,
+                cwd=cwd if cwd is not None else self.dir,
                 timeout=timeout,
             )
         except subprocess.TimeoutExpired:
@@ -96,6 +95,14 @@ class Case:
         out = proc.stdout[:cap]
         err = proc.stderr[:cap]
         return proc.returncode, out, err
+
+    def outdir(self):
+        """Fresh extraction directory (extraction must not clobber inputs)."""
+        path = os.path.join(self.dir, "out")
+        if os.path.isdir(path):
+            shutil.rmtree(path)
+        os.makedirs(path)
+        return path
 
     def parse_tap(self, name):
         with open(self.path(name), "rb") as fh:
@@ -114,9 +121,11 @@ def t_b01_text_roundtrip(c):
     groups = simhtape.check_ansi_volume(els)
     expect(len(groups) == 1, "want 1 file, got %d" % len(groups))
     expect(groups[0][0]["name"].strip().lower() == "a.txt", "label name")
-    rc, _, _ = c.run(["-x", "mt=t.tap"])
+    out = c.outdir()
+    rc, _, _ = c.run(["-x", "mt=" + c.path("t.tap")], cwd=out)
     expect(rc == 0, "extract rc=%d" % rc)
-    expect(c.read("a.txt") == b"hello\nworld\nthird line\n", "round trip differs")
+    expect(c.read(os.path.join("out", "a.txt")) == b"hello\nworld\nthird line\n",
+           "round trip differs")
 
 
 def t_b02_create_stdout_equals_file(c):
@@ -138,9 +147,10 @@ def t_b03_piped_list_extract(c):
     rc, out, err = c.run(["-tv"], stdin=image)
     expect(rc == 0, "piped list rc=%d %s" % (rc, err))
     expect(b"a.txt" in out, "listing lacks filename")
-    rc, _, _ = c.run(["-x"], stdin=image)
+    out = c.outdir()
+    rc, _, _ = c.run(["-x"], stdin=image, cwd=out)
     expect(rc == 0, "piped extract rc=%d" % rc)
-    expect(c.read("a.txt") == b"one\ntwo\n", "piped round trip")
+    expect(c.read(os.path.join("out", "a.txt")) == b"one\ntwo\n", "piped round trip")
 
 
 def t_b04_append_list_extract(c):
@@ -155,9 +165,11 @@ def t_b04_append_list_extract(c):
     expect(len(groups) == 2, "want 2 files after append")
     rc, out, _ = c.run(["-t", "mt=t.tap"])
     expect(rc == 0 and b"a.txt" in out and b"b.txt" in out, "list after append")
-    rc, _, _ = c.run(["-x", "mt=t.tap"])
+    out = c.outdir()
+    rc, _, _ = c.run(["-x", "mt=" + c.path("t.tap")], cwd=out)
     expect(rc == 0, "extract")
-    expect(c.read("a.txt") == b"first\n" and c.read("b.txt") == b"second\n", "append round trip")
+    expect(c.read(os.path.join("out", "a.txt")) == b"first\n"
+           and c.read(os.path.join("out", "b.txt")) == b"second\n", "append round trip")
 
 
 def t_b05_char_device_rejected(c):
@@ -180,18 +192,20 @@ def t_b07_variable_crlf_roundtrip(c):
     c.write("crlf.txt", b"alpha\r\nbeta\r\n")
     rc, _, err = c.run(["-cv", "mt=t.tap", "crlf.txt"])
     expect(rc == 0, "create rc=%d %s" % (rc, err))
-    rc, _, _ = c.run(["-x", "mt=t.tap"])
+    out = c.outdir()
+    rc, _, _ = c.run(["-x", "mt=" + c.path("t.tap")], cwd=out)
     expect(rc == 0, "extract")
-    expect(c.read("crlf.txt") == b"alpha\r\nbeta\r\n", "CRLF round trip")
+    expect(c.read(os.path.join("out", "crlf.txt")) == b"alpha\r\nbeta\r\n", "CRLF round trip")
 
 
 def t_b08_variable_no_final_newline(c):
     c.write("nn.txt", b"one\ntwo")     # final record without newline
     rc, _, err = c.run(["-cv", "mt=t.tap", "nn.txt"])
     expect(rc == 0, "create rc=%d %s" % (rc, err))
-    rc, _, _ = c.run(["-x", "mt=t.tap"])
+    out = c.outdir()
+    rc, _, _ = c.run(["-x", "mt=" + c.path("t.tap")], cwd=out)
     expect(rc == 0, "extract")
-    got = c.read("nn.txt")
+    got = c.read(os.path.join("out", "nn.txt"))
     expect(got in (b"one\ntwo", b"one\ntwo\n"),
            "final record lost; got %r" % got)
 
@@ -205,10 +219,11 @@ def t_b08b_variable_no_newline_at_all(c):
     els, _ = c.parse_tap("t.tap")
     groups = simhtape.check_ansi_volume(els)
     expect(len(groups) == 1 and len(groups[0][2]) == 1, "want one file, one block")
-    rc, _, _ = c.run(["-x", "mt=t.tap"])
+    out = c.outdir()
+    rc, _, _ = c.run(["-x", "mt=" + c.path("t.tap")], cwd=out)
     expect(rc == 0, "extract")
-    expect(c.read("nn2.txt") in (b"abc", b"abc\n"),
-           "record lost; got %r" % c.read("nn2.txt"))
+    expect(c.read(os.path.join("out", "nn2.txt")) in (b"abc", b"abc\n"),
+           "record lost; got %r" % c.read(os.path.join("out", "nn2.txt")))
 
 
 def t_b08c_empty_file_is_empty_tapefile(c):
@@ -221,18 +236,21 @@ def t_b08c_empty_file_is_empty_tapefile(c):
     els, _ = c.parse_tap("t.tap")
     groups = simhtape.check_ansi_volume(els)
     expect(len(groups) == 1 and len(groups[0][2]) == 0, "want one empty file section")
-    rc, _, _ = c.run(["-x", "mt=t.tap"])
+    out = c.outdir()
+    rc, _, _ = c.run(["-x", "mt=" + c.path("t.tap")], cwd=out)
     expect(rc == 0, "extract")
-    expect(c.read("EMPTY.TXT") == b"", "empty round trip")
+    expect(c.read(os.path.join("out", "EMPTY.TXT")) == b"", "empty round trip")
 
 
 def t_b09_fixed_exact_full_blocks(c):
     c.write("f.bin", bytes(range(256)) * 8)   # 2048 bytes = 4 x 512
     rc, _, err = c.run(["-cv", "rf=f", "rs=512", "cc=e", "mt=t.tap", "f.bin"])
     expect(rc == 0, "create rc=%d %s" % (rc, err))
-    rc, _, _ = c.run(["-x", "mt=t.tap"])
+    out = c.outdir()
+    rc, _, _ = c.run(["-x", "mt=" + c.path("t.tap")], cwd=out)
     expect(rc == 0, "extract")
-    expect(c.read("f.bin") == bytes(range(256)) * 8, "fixed round trip")
+    expect(c.read(os.path.join("out", "f.bin")) == bytes(range(256)) * 8,
+           "fixed round trip")
 
 
 def t_b10_sanitizer_clean_basic(c):
@@ -241,7 +259,8 @@ def t_b10_sanitizer_clean_basic(c):
     c.write("a.txt", "x\n")
     rc, _, err = c.run(["-cv", "mt=t.tap", "a.txt"])
     expect(rc == 0, "create rc=%d %s" % (rc, err))
-    rc, _, err = c.run(["-x", "mt=t.tap"])
+    out = c.outdir()
+    rc, _, err = c.run(["-x", "mt=" + c.path("t.tap")], cwd=out)
     expect(rc == 0, "extract rc=%d %s" % (rc, err))
     expect(b"AddressSanitizer" not in err and b"runtime error" not in err,
            "sanitizer noise: %s" % err)
@@ -276,10 +295,11 @@ def t_wo72_fixed_exact_multiple(c):
     c.write("f.bin", data)
     rc, _, err = c.run(["-cv", "rf=f", "rs=512", "cc=e", "mt=t.tap", "f.bin"])
     expect(rc == 0, "create rc=%d %s" % (rc, err))
-    rc, _, _ = c.run(["-x", "mt=t.tap"])
+    out = c.outdir()
+    rc, _, _ = c.run(["-x", "mt=" + c.path("t.tap")], cwd=out)
     expect(rc == 0, "extract")
-    expect(c.read("f.bin") == data,
-           "2560-byte fixed file extracted as %d bytes" % c.size("f.bin"))
+    expect(c.read(os.path.join("out", "f.bin")) == data,
+           "2560-byte fixed file extracted as %d bytes" % c.size(os.path.join("out", "f.bin")))
 
 
 def t_wo72_fixed_partial(c):
@@ -287,10 +307,11 @@ def t_wo72_fixed_partial(c):
     c.write("f.bin", data)
     rc, _, err = c.run(["-cv", "rf=f", "rs=512", "cc=e", "mt=t.tap", "f.bin"])
     expect(rc == 0, "create rc=%d %s" % (rc, err))
-    rc, _, _ = c.run(["-x", "mt=t.tap"])
+    out = c.outdir()
+    rc, _, _ = c.run(["-x", "mt=" + c.path("t.tap")], cwd=out)
     expect(rc == 0, "extract")
-    expect(c.read("f.bin") == data,
-           "2563-byte fixed file extracted as %d bytes" % c.size("f.bin"))
+    expect(c.read(os.path.join("out", "f.bin")) == data,
+           "2563-byte fixed file extracted as %d bytes" % c.size(os.path.join("out", "f.bin")))
 
 
 def _empty_record_tap(c, cc):
@@ -314,18 +335,20 @@ def _empty_record_tap(c, cc):
 
 def t_wo75_empty_record_cc_e(c):
     c.write("t.tap", _empty_record_tap(c, "e"))
-    rc, _, err = c.run(["-x", "mt=t.tap"])
+    out = c.outdir()
+    rc, _, err = c.run(["-x", "mt=" + c.path("t.tap")], cwd=out)
     expect(rc == 0, "extract rc=%d %s" % (rc, err))
-    expect(c.read("NAME") == b"HELLO",
-           "empty record lost data: %r" % c.read("NAME"))
+    expect(c.read(os.path.join("out", "NAME")) == b"HELLO",
+           "empty record lost data: %r" % c.read(os.path.join("out", "NAME")))
 
 
 def t_wo75_empty_record_cc_f(c):
     c.write("t.tap", _empty_record_tap(c, "f"))
-    rc, _, err = c.run(["-x", "mt=t.tap"])
+    out = c.outdir()
+    rc, _, err = c.run(["-x", "mt=" + c.path("t.tap")], cwd=out)
     expect(rc == 0, "extract rc=%d %s" % (rc, err))
-    expect(c.read("NAME") == b"HELLO",
-           "empty record lost data: %r" % c.read("NAME"))
+    expect(c.read(os.path.join("out", "NAME")) == b"HELLO",
+           "empty record lost data: %r" % c.read(os.path.join("out", "NAME")))
 
 
 def t_wo83_historical_date(c):
@@ -429,11 +452,15 @@ def t_wo93_decline_advances(c):
     c.write("two.txt", "second file\n")
     rc, _, _ = c.run(["-cv", "mt=t.tap", "one.txt", "two.txt"])
     expect(rc == 0, "create")
-    rc, _, err = c.run(["-xq", "mt=t.tap"], stdin=b"n\ny\n")
+    out = c.outdir()
+    rc, _, err = c.run(["-xq", "mt=" + c.path("t.tap")], stdin=b"n\ny\n", cwd=out)
     expect(rc == 0, "extract rc=%d %s" % (rc, err))
-    expect(not os.path.exists(c.path("one.txt")), "declined file extracted anyway")
-    expect(c.read("two.txt") == b"second file\n", "second file wrong: %r"
-           % (c.read("two.txt") if os.path.exists(c.path("two.txt")) else "MISSING"))
+    expect(not os.path.exists(os.path.join(c.dir, "out", "one.txt")),
+           "declined file extracted anyway")
+    expect(c.read(os.path.join("out", "two.txt")) == b"second file\n",
+           "second file wrong: %r" % (c.read(os.path.join("out", "two.txt"))
+                                      if os.path.exists(os.path.join(c.dir, "out", "two.txt"))
+                                      else "MISSING"))
 
 
 def t_wo94_two_closing_marks(c):

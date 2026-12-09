@@ -69,6 +69,12 @@ Extract everything from a tape image into the current directory:
     cd empty-dir
     ansitape -xv mt=backup.tap
 
+An existing file is never overwritten: that file's extraction fails
+with a diagnostic (and ansitape exits nonzero).  Use the w key letter
+to allow overwriting deliberately:
+
+    ansitape -xvw mt=backup.tap
+
 Extract only matching names; '?' and '*' wildcards are supported,
 but must be quoted so the shell does not expand them first:
 

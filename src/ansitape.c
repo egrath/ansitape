@@ -168,7 +168,8 @@ FLAG		verbose = FALSE,/* be wordy */
 		ebcdic = FALSE, /* tape should be EBCDIC */
 		flag_bs = FALSE,/* blocksize was given */
 		flag_rs = FALSE,/* recordsize was given */
-		flag_stdio = FALSE;	/* do file i/o using stdin/out */
+		flag_stdio = FALSE,	/* do file i/o using stdin/out */
+		flag_overwrite = FALSE;	/* -w: allow overwriting files */
 
 char            main_set_name[6] = "UNIX";      /* file set id */
 char            main_vol_name[6] = "UNIX";      /* currently-mounted
@@ -204,6 +205,7 @@ int write_file(char *fn);
 int write_record(FILE *fp);
 void read_volume_set(void);
 void read_file(void);
+int safe_output_file(const char *name, int overwrite, FILE **fpp);
 int ansi_open(int mode);
 int ansi_read(char bufp[], int bufl);
 int ansi_getc(void);
@@ -316,6 +318,11 @@ int main(int argc, char *argv[])
 
               case 'q':
 		query = TRUE;
+		break;
+
+		/* Allow overwriting existing files on extraction. */
+              case 'w':
+		flag_overwrite = TRUE;
 		break;
 
 		/* Do file I/O to stdio instead. */
@@ -826,6 +833,96 @@ void read_volume_set(void)
 }
 
 
+/*
+ * Open a tape filename as an output file safely.  Tape filenames are
+ * untrusted input: reject absolute paths, ".." components, embedded
+ * control characters, and (unless overwriting was requested) existing
+ * files.  O_NOFOLLOW prevents extraction through a symbolic link.
+ * Returns 0 and sets *fpp on success, -1 (with a diagnostic on stderr)
+ * on failure.
+ */
+
+int safe_output_file(const char *name, int overwrite, FILE **fpp)
+{
+    const char 	   *p;
+    int 	    fd;
+    int 	    flags;
+    FILE 	   *fp;
+
+    if (name == NULL || name[0] == '\0') {
+	fprintf(stderr, "empty filename on tape - skipped\n");
+	return -1;
+    };
+    if (name[0] == '/') {
+	fprintf(stderr, "absolute filename on tape: %s - skipped\n", name);
+	return -1;
+    };
+    p = name;
+    while (*p != '\0') {
+	const char 	   *seg = p;
+	const char 	   *slash = strchr(p, '/');
+	size_t 		    len;
+
+	if (slash == NULL) {
+	    len = strlen(seg);
+	    p = seg + len;
+	} else {
+	    len = (size_t) (slash - seg);
+	    p = slash + 1;
+	    if (*p == '\0') {
+		fprintf(stderr, "filename ends in '/': %s - skipped\n", name);
+		return -1;
+	    };
+	};
+	if (len == 0) {
+	    fprintf(stderr, "empty path component in: %s - skipped\n", name);
+	    return -1;
+	};
+	if (len == 2 && seg[0] == '.' && seg[1] == '.') {
+	    fprintf(stderr, "filename leaves extraction directory: %s - skipped\n",
+		    name);
+	    return -1;
+	};
+    };
+    for (p = name; *p != '\0'; p++) {
+	if (iscntrl((unsigned char) *p)) {
+	    fprintf(stderr, "control character in filename: %s - skipped\n", name);
+	    return -1;
+	};
+    };
+
+    flags = O_WRONLY | O_CREAT | O_TRUNC;
+#ifdef O_NOFOLLOW
+    flags |= O_NOFOLLOW;	/* do not extract through symlinks */
+#endif
+    if (!overwrite)
+	flags |= O_EXCL;	/* refuse to clobber existing files */
+
+    fd = open(name, flags, 0666);
+    if (fd < 0) {
+	if (errno == EEXIST) {
+	    fprintf(stderr, "%s exists (use -w to overwrite) - skipped\n", name);
+	} else if (errno == ELOOP) {
+	    fprintf(stderr, "%s is a symbolic link (use -w to replace) - skipped\n",
+		    name);
+	} else {
+	    fprintf(stderr, "cannot create %s: %s - skipped\n", name,
+		    strerror(errno));
+	};
+	return -1;
+    };
+
+    fp = fdopen(fd, "w");
+    if (fp == NULL) {
+	fprintf(stderr, "cannot stream %s: %s - skipped\n", name, strerror(errno));
+	close(fd);
+	return -1;
+    };
+    *fpp = fp;
+    return 0;
+}
+
+
 void read_file(void)
 {
     int 	    max_reclen,
@@ -839,15 +936,14 @@ void read_file(void)
     if (record == NULL) {
 	fprintf(stderr, "File %s could not be extracted - out of memory\n",
 		tcb.unix_filename);
+	tape_errors++;
 	return;
     };
 
     if (!flag_stdio) {
-        fp = fopen(tcb.unix_filename, "w");
-	if (fp == NULL) {
+	if (safe_output_file(tcb.unix_filename, flag_overwrite, &fp) != 0) {
 	   skip = 1;
-           fprintf(stderr, "\nFile %s could not be created. File skipped. ERR=%s\n",
-	      tcb.unix_filename, strerror(errno));
+	   tape_errors++;
 	}
     } else {
 	fp = stdout;
