@@ -176,6 +176,14 @@ there.  The mtio path is unchanged 1986 logic behind `#ifdef HAVE_MTIO`.
     when no terminal is available.  Previously, `-xq` with a piped tape
     consumed tape bytes as answers.  `docs/examples.txt` documents the
     interactive requirement.
+22. **`build/` is not tracked in git** (user decision): `.gitignore`
+    excludes it; the repository ships sources + docs only, artifacts are
+    built locally.  The initial commit had tracked them; they were
+    untracked with `git rm -r --cached build`.
+23. **Concise README.md** at the repository root (user decision): what
+    the tool is, quick start, build/test targets, usage summary, format
+    overview, and pointers to the detailed docs — no duplication of the
+    man pages.
 
 ## Current status / task list
 
@@ -190,5 +198,8 @@ there.  The mtio path is unchanged 1986 logic behind `#ifdef HAVE_MTIO`.
 - [x] WORKORDER.md executed: Phases 0–9 complete, REPORT.md written;
       46/46 tests green in all four build flavors; expected-fail registry
       empty; nothing pushed
+- [x] build/ untracked (.gitignore), README.md added, docs sweep, committed
+      and pushed to origin (user instruction overrides the work order's
+      no-push rule for this final step)
 - [x] Full round-trip suite passing on macOS (files, pipes, append, listing, error paths)
 - [ ] Validation on Linux (build + round trip) — pending, no Linux/docker on this machine
