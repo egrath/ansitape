@@ -39,7 +39,8 @@ each significant change.
 
 - D14: extraction refuses to overwrite existing files by default; new key
   letter `-w` re-enables; documented in man page (txt regenerates via make).
-- D15: raw clone syntax: `-b mt=<source> <destination>`; destination `-` =
+- D15: raw clone syntax (as originally implemented): `-b mt=<source> <destination>`;
+  superseded by D24.  destination `-` =
   stdout; physical destination requires `-w`; same dev+ino rejected.
 - D16: pre-existing failures tracked as EXPECTED_FAILS in the harness; each
   fix flips to must-pass; stale entries are treated as failures so the list
@@ -60,6 +61,11 @@ each significant change.
   when stdin carries the tape or file data and no terminal exists, query
   fails explicitly rather than reading answers from the tape stream
   (supersedes the stdin fallback in decision 13).
+- D24 (post-work-order, user request): clone syntax changed to
+  `-b mt1=<source> mt2=<destination>`; `mt1=` is an alias for `mt=`;
+  `mt2=` is the REQUIRED destination and only valid with `-b`;
+  filename arguments with `-b` are rejected (supersedes the
+  first-filename-argument form in D15).
 
 ## Verification log (independent, pre-implementation)
 
@@ -179,6 +185,10 @@ skipped), 8.5 (code correct: HDR1 = FIRST 17 chars; comment wrong),
   explicit EOM, b25 error-flagged record, b26 truncated framing, b27
   invalid zero-length error record): 46 passed, 0 expected failures,
   0 failed, 0 stale across all four build flavors.
+- After the clone-syntax change (`-b mt1=src mt2=dst`, destination
+  required, filenames rejected): 47 passed, 0 expected failures,
+  0 failed, 0 stale across all four build flavors.  New test c07
+  covers the alias, the mt2 requirement, and every rejection case.
 
 ## Git commits
 

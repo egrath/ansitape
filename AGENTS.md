@@ -184,6 +184,11 @@ there.  The mtio path is unchanged 1986 logic behind `#ifdef HAVE_MTIO`.
     the tool is, quick start, build/test targets, usage summary, format
     overview, and pointers to the detailed docs — no duplication of the
     man pages.
+24. **Clone syntax:** `-b mt1=<source> mt2=<destination>` (user request).
+    `mt1=` is an alias for `mt=` (usable in every operation); `mt2=` is
+    the REQUIRED clone destination and only valid with `-b`; filename
+    arguments with `-b` are rejected with a usage error.  Supersedes the
+    first-filename-argument destination form of decision 15/D15.
 
 ## Current status / task list
 

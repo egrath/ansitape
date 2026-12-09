@@ -712,7 +712,7 @@ def t_c01_clone_image_to_image(c):
     c.write("a.txt", "clone me\n")
     rc, _, err = c.run(["-cv", "mt=src.tap", "a.txt"])
     expect(rc == 0, "create rc=%d %s" % (rc, err))
-    rc, _, err = c.run(["-b", "mt=src.tap", "dst.tap"])
+    rc, _, err = c.run(["-b", "mt1=src.tap", "mt2=dst.tap"])
     expect(rc == 0, "clone rc=%d %s" % (rc, err))
     expect(c.read("src.tap") == c.read("dst.tap"), "clone not byte-identical")
     els, _ = c.parse_tap("dst.tap")
@@ -726,10 +726,10 @@ def t_c02_clone_stream(c):
     expect(rc == 0, "create rc=%d %s" % (rc, err))
     with open(c.path("src.tap"), "rb") as fh:
         image = fh.read()
-    rc, _, err = c.run(["-b", "dst.tap"], stdin=image)
+    rc, _, err = c.run(["-b", "mt2=dst.tap"], stdin=image)
     expect(rc == 0, "stream clone rc=%d %s" % (rc, err))
     expect(c.read("dst.tap") == image, "stream clone differs")
-    rc, out, err = c.run(["-b", "mt=src.tap", "-"])
+    rc, out, err = c.run(["-b", "mt=src.tap", "mt2=-"])
     expect(rc == 0, "clone to stdout rc=%d %s" % (rc, err))
     expect(out == image, "stdout clone differs")
 
@@ -748,7 +748,7 @@ def t_c03_clone_nonansi(c):
              + rec(b"odd length record!")
              + struct.pack("<I", 0xFFFFFFFF))               # EOM
     c.write("nonansi.tap", image)
-    rc, _, err = c.run(["-b", "mt=nonansi.tap", "copy.tap"])
+    rc, _, err = c.run(["-b", "mt1=nonansi.tap", "mt2=copy.tap"])
     expect(rc == 0, "clone rc=%d %s" % (rc, err))
     expect(c.read("copy.tap") == image, "non-ANSI clone not byte-identical")
 
@@ -757,14 +757,14 @@ def t_c04_clone_same_file_rejected(c):
     c.write("a.txt", "x\n")
     rc, _, _ = c.run(["-cv", "mt=src.tap", "a.txt"])
     expect(rc == 0, "create")
-    rc, _, err = c.run(["-b", "mt=src.tap", "src.tap"])
+    rc, _, err = c.run(["-b", "mt1=src.tap", "mt2=src.tap"])
     expect(rc != 0, "cloning a file onto itself succeeded")
     expect(err, "no diagnostic")
 
 
 def t_c05_clone_malformed_source(c):
     c.write("bad.tap", b"\x10\x00\x00\x00only-5-bytes")
-    rc, _, err = c.run(["-b", "mt=bad.tap", "dst.tap"])
+    rc, _, err = c.run(["-b", "mt1=bad.tap", "mt2=dst.tap"])
     expect(rc != 0, "malformed source accepted")
     expect(err, "no diagnostic")
     expect(not os.path.exists(c.path("dst.tap")),
@@ -778,9 +778,41 @@ def t_c06_clone_device_dest_requires_w(c):
     c.write("a.txt", "x\n")
     rc, _, _ = c.run(["-cv", "mt=src.tap", "a.txt"])
     expect(rc == 0, "create")
-    rc, _, err = c.run(["-b", "mt=src.tap", "/dev/null"])
+    rc, _, err = c.run(["-b", "mt1=src.tap", "mt2=/dev/null"])
     expect(rc != 0, "physical destination accepted without -w")
     expect(err, "no diagnostic")
+
+
+def t_c07_clone_destination_syntax(c):
+    # mt2= is REQUIRED for -b; filenames are not destinations; mt2=
+    # is invalid without -b; mt1= aliases mt=.
+    c.write("a.txt", "x\n")
+    rc, _, _ = c.run(["-cv", "mt=src.tap", "a.txt"])
+    expect(rc == 0, "create")
+    with open(c.path("src.tap"), "rb") as fh:
+        image = fh.read()
+
+    rc, _, err = c.run(["-b", "mt1=src.tap"])          # no mt2
+    expect(rc != 0, "clone without mt2 succeeded")
+    expect(b"usage" in err, "no usage hint: %s" % err)
+
+    rc, _, err = c.run(["-b", "mt1=src.tap", "dst.tap"])  # filename as dest
+    expect(rc != 0, "filename destination accepted")
+    expect(b"mt2" in err, "no explanation: %s" % err)
+
+    rc, _, err = c.run(["-t", "mt=t.tap", "mt2=x.tap"])   # mt2 without -b
+    expect(rc != 0, "mt2 accepted without -b")
+    expect(b"only valid with -b" in err, "no explanation: %s" % err)
+
+    rc, _, err = c.run(["-b", "mt1=", "mt2=dst.tap"])     # empty source name
+    expect(rc != 0, "empty mt1 accepted")
+    rc, _, err = c.run(["-b", "mt1=src.tap", "mt2="])     # empty dest name
+    expect(rc != 0, "empty mt2 accepted")
+
+    # alias: mt= as the source works
+    rc, _, err = c.run(["-b", "mt=src.tap", "mt2=dst.tap"])
+    expect(rc == 0, "alias mt= rejected: rc=%d %s" % (rc, err))
+    expect(c.read("dst.tap") == image, "alias clone differs")
 
 
 # --- WO 14.3: SIMH container edge cases ------------------------------
@@ -940,6 +972,7 @@ ALL_TESTS = [
     t_c04_clone_same_file_rejected,
     t_c05_clone_malformed_source,
     t_c06_clone_device_dest_requires_w,
+    t_c07_clone_destination_syntax,
     t_b23_simh_mismatched_metadata,
     t_b24_simh_eom_marker,
     t_b25_simh_error_flagged_record,

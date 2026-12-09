@@ -5,7 +5,8 @@
 ansitape \- ANSI-standard magtape label program
 .SH SYNOPSIS
 \fIansitape \fPtxrc[wbvqfaei3]
-[mt=\fIdevice-or-image\fP]
+[mt1=\fIsource-medium\fP]
+[mt2=\fIdestination-medium\fP]
 .RS +0.5i
 .br
 [vo=\fIvolume-name\fP]
@@ -131,14 +132,19 @@ Overwriting an existing symbolic link is never done implicitly.
 .I b
 Raw tape cloning: copy the complete logical record structure of a tape
 to another medium without interpreting labels, character encodings,
-carriage control or record contents.  The destination is given as the
-first filename argument:
+carriage control or record contents.  The source is named with
+.B mt1=
+(an alias for
+.BR mt ),
+the destination with
+.BR mt2= ;
+the destination is required and filename arguments are not used:
 .sp
-	ansitape -b mt=src.tap dst.tap
+	ansitape -b mt1=src.tap mt2=dst.tap
 .sp
-	ansitape -b mt=src.tap -            \fI(clone to stdout)\fR
+	ansitape -b mt1=src.tap mt2=-         \fI(clone to stdout)\fR
 .sp
-	ansitape -b mt=- dst.tap            \fI(clone from stdin)\fR
+	ansitape -b mt2=dst.tap               \fI(clone from stdin)\fR
 .sp
 Cloning works with any media on either side: tape images, standard
 input/output streams, and (where supported) physical tape devices.
@@ -239,6 +245,15 @@ word is a tape mark).  If this option is omitted, the tape is read
 from standard input or written to standard output;
 .B mt=-
 does the same explicitly.
+.B mt1=
+is an alias for
+.BR mt .
+For raw cloning
+.RB ( -b ),
+.B mt2=
+names the destination medium and is required; filename arguments are
+not used with
+.BR -b .
 .TP 6
 .IR vo= volume-name
 Specify the name of the output volume.  Normally, this defaults

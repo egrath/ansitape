@@ -117,7 +117,9 @@ defects and plain builds for behavior.
 - **Physical backend** (11): `MTIOCGET` validation at open (refuses
   non-tape character devices), all ioctl results checked; variable-block
   prerequisite and EOT behavior documented, not hardware-verified.
-- **Raw cloning** (Phase 8/D15): `-b mt=<source> <destination>`; verbatim
+- **Raw cloning** (Phase 8/D15/D24): `-b mt1=<source> mt2=<destination>`
+  (`mt1=` is an alias for `mt=`; `mt2=` is the required destination);
+  verbatim
   logical record transfer; byte-identical image copies; same-inode
   rejection; `-w` required for physical destinations; failed clones
   remove self-created partial destinations.
@@ -161,7 +163,9 @@ data-end/tape-mark/EOV handling in one place.  Raw cloning lives in
 
 - New key letter `-w` (allow overwrite on extraction; required for raw
   cloning to a physical destination).
-- New key letter `-b` (raw tape cloning; destination = first filename).
+- New key letter `-b` (raw tape cloning): source via `mt1=` (an alias
+  for `mt=`), destination REQUIRED via `mt2=`; filename arguments are
+  rejected with `-b`.  `mt2=` outside `-b` is an error.
 - Invalid options and conflicting operations are now errors (previously
   ignored/warned); `rs` > block size is now an error (previously silently
   adjusted); fixed format requires blocksize % recordsize == 0.

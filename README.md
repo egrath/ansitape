@@ -39,8 +39,9 @@ Function letters (combined in the first argument):
 - `-r` append files to an existing tape
 - `-x` extract files (never overwrites; `-w` allows it)
 - `-t` list contents
-- `-b` raw clone: `ansitape -b mt=src.tap dst.tap` — verbatim logical
-  record transfer in any direction (image, stream, device)
+- `-b` raw clone: `ansitape -b mt1=src.tap mt2=dst.tap` — verbatim logical
+  record transfer in any direction (image, stream, device); `mt1=` is an
+  alias for `mt=`; the destination is required via `mt2=`
 - modifiers: `-v` verbose, `-q` query, `-f` data on stdin/stdout,
   `-w` allow overwrite, `-3` no HDR3/HDR4, `-a`/`-e`/`-i` (EBCDIC builds)
 

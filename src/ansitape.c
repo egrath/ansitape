@@ -161,6 +161,7 @@ struct tape_control_block {
 
 int             func;           /* What we're supposed to do */
 char	       *tapename = NULL;   /* "-", device, or SIMH image file */
+char	       *tapename2 = NULL;  /* -b: the clone destination (mt2=) */
 FLAG		verbose = FALSE,/* be wordy */
 		query = FALSE,	/* ask before doing */
                 no_hdr3 = FALSE,/* don't write HDR3 or HDR4 */
@@ -458,6 +459,28 @@ int main(int argc, char *argv[])
 	    continue;
 	};
 
+        if (strncmp(argv[i], "mt1=", 4) == SAME) {
+	    /* mt1 is an alias for mt (the first tape). */
+	    if (argv[i][4] == '\0') {
+		fprintf(stderr, "empty tape name: %s\n", argv[i]);
+		opt_errors++;
+	    } else {
+		tapename = &argv[i][4];
+	    };
+	    continue;
+	};
+
+        if (strncmp(argv[i], "mt2=", 4) == SAME) {
+	    /* mt2 names the second tape: the -b clone destination. */
+	    if (argv[i][4] == '\0') {
+		fprintf(stderr, "empty tape name: %s\n", argv[i]);
+		opt_errors++;
+	    } else {
+		tapename2 = &argv[i][4];
+	    };
+	    continue;
+	};
+
         if (strncmp(argv[i], "mt=", 3) == SAME) {
 	    if (argv[i][3] == '\0') {
 		fprintf(stderr, "empty tape name: %s\n", argv[i]);
@@ -493,6 +516,10 @@ int main(int argc, char *argv[])
 		main_blk_size, main_rec_size);
 	opt_errors++;
     };
+    if (tapename2 != NULL && func != CLONE) {
+	fprintf(stderr, "mt2 is only valid with -b\n");
+	opt_errors++;
+    };
     if (opt_errors > 0) {
 	fprintf(stderr, "usage errors - nothing done\n");
 	exit(EXIT_FAILURE);
@@ -518,17 +545,24 @@ int main(int argc, char *argv[])
 	tapename = "-";
 
     if (func == CLONE) {
-	/* Raw cloning manages its own media; the destination is the
-	 * first filename argument. */
-	if (main_file_count < 1) {
-	    fprintf(stderr, "usage: ansitape -b [mt=<source>] <destination>\n");
+	/* Raw cloning manages its own media.  The destination is
+	 * REQUIRED and named with mt2=; filename arguments are not
+	 * used. */
+	if (tapename2 == NULL) {
+	    fprintf(stderr,
+		    "usage: ansitape -b [mt1=|mt=]<source> mt2=<destination>\n");
+	    exit(EXIT_FAILURE);
+	};
+	if (main_file_count > 0) {
+	    fprintf(stderr,
+		    "unexpected filename arguments with -b (the destination is mt2=)\n");
 	    exit(EXIT_FAILURE);
 	};
 	if (flag_stdio) {
 	    fprintf(stderr, "-b cannot be combined with -f\n");
 	    exit(EXIT_FAILURE);
 	};
-	if (tape_clone(tapename, main_file_list[0], flag_overwrite) != 0)
+	if (tape_clone(tapename, tapename2, flag_overwrite) != 0)
 	    exit(EXIT_FAILURE);
 	exit(EXIT_SUCCESS);
     };

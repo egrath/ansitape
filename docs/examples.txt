@@ -133,19 +133,20 @@ ansitape asks for the pathname of the next image on the terminal
 Copy a tape without interpreting its contents - labels, encodings
 and record structure are preserved exactly (image sources copy
 byte-for-byte, including non-ANSI tapes, error-flagged records and
-end-of-medium markers):
+end-of-medium markers).  The source is mt1= (an alias for mt=), the
+destination mt2=:
 
-    ansitape -b mt=original.tap copy.tap
+    ansitape -b mt1=original.tap mt2=copy.tap
     cmp original.tap copy.tap              # identical for images
 
 Stream a tape through a pipeline:
 
-    cat original.tap | ansitape -b copy.tap
-    ansitape -b mt=original.tap - | ssh host 'cat > copy.tap'
+    cat original.tap | ansitape -b mt2=copy.tap
+    ansitape -b mt1=original.tap mt2=- | ssh host 'cat > copy.tap'
 
 Clone an image onto a physical tape (deliberate overwrite: -w):
 
-    ansitape -bw mt=master.tap /dev/st0
+    ansitape -bw mt1=master.tap mt2=/dev/st0
 
 Cloning works with any medium on either side - image files, streams,
 or physical devices (physical: logical transfer from a device source,
