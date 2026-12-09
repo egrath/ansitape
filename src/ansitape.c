@@ -232,10 +232,28 @@ void output(char label[], char buf[], int num);
 void dump_label(char label[]);
 
 
+/* Parse a decimal number strictly: entire string, in range. C90 strtol. */
+
+static int parse_number(const char *str, long lo, long hi, long *out)
+{
+    char 	   *end;
+    long 	    v;
+
+    errno = 0;
+    v = strtol(str, &end, 10);
+    if (errno != 0 || end == str || *end != '\0' || v < lo || v > hi)
+	return -1;
+    *out = v;
+    return 0;
+}
+
+
 int main(int argc, char *argv[])
 {
     int 	    i;
     int 	    tflags;
+    int 	    func_seen = FALSE;
+    int 	    opt_errors = 0;
 
     setbuf(stderr, NULL);	/* unbuffer error output */
 
@@ -255,20 +273,40 @@ int main(int argc, char *argv[])
 		continue;	/* minus is optional on first keylist */
 	    switch (argv[1][i]) {
               case 't':
+		if (func_seen && func != LIST) {
+		    fprintf(stderr, "conflicting operations\n");
+		    opt_errors++;
+		};
 		func = LIST;
+		func_seen = TRUE;
 		break;
 
               case 'x':
+		if (func_seen && func != EXTRACT) {
+		    fprintf(stderr, "conflicting operations\n");
+		    opt_errors++;
+		};
 		func = EXTRACT;
+		func_seen = TRUE;
 		break;
 
               case 'c':
+		if (func_seen && func != CREATE) {
+		    fprintf(stderr, "conflicting operations\n");
+		    opt_errors++;
+		};
 		func = CREATE;
+		func_seen = TRUE;
 		break;
 
               case 'r':
+		if (func_seen && func != CREATE && func != WRITE) {
+		    fprintf(stderr, "conflicting operations\n");
+		    opt_errors++;
+		};
 		if (func != CREATE)
 		    func = WRITE;
+		func_seen = TRUE;
 		break;
 
               case 'v':
@@ -309,7 +347,8 @@ int main(int argc, char *argv[])
 #endif
 
 	      default:
-                fprintf(stderr, "unknown key %c - ignored\n", argv[1][i]);
+                fprintf(stderr, "unknown key %c\n", argv[1][i]);
+		opt_errors++;
 	    };
 	};
     };
@@ -318,18 +357,22 @@ int main(int argc, char *argv[])
 	/* Do 2-character options */
 
         if (strncmp(argv[i], "cc=", 3) == SAME) {
-	    switch (argv[i][3]) {
-              case 'f':
-		main_car_control = CC_FORTRAN;
-		break;
-              case 'i':
-		main_car_control = CC_IMPLIED;
-		break;
-              case 'e':
-		main_car_control = CC_EMBEDDED;
-		break;
-	      default:
-                fprintf(stderr, "unknown carriage control option %s\n", argv[i]);
+	    if (argv[i][4] != '\0' ||
+		(argv[i][3] != 'i' && argv[i][3] != 'f' && argv[i][3] != 'e')) {
+		fprintf(stderr, "unknown carriage control option %s\n", argv[i]);
+		opt_errors++;
+	    } else {
+		switch (argv[i][3]) {
+		  case 'f':
+		    main_car_control = CC_FORTRAN;
+		    break;
+		  case 'i':
+		    main_car_control = CC_IMPLIED;
+		    break;
+		  case 'e':
+		    main_car_control = CC_EMBEDDED;
+		    break;
+		};
 	    };
 	    continue;
 	};
@@ -339,42 +382,71 @@ int main(int argc, char *argv[])
 		main_rec_size = 0;
 		main_rec_format = REC_VARIABLE;
 	    } else {
-		flag_rs = TRUE;
-                sscanf(argv[i], "rs=%d", &main_rec_size);
-		main_rec_format = REC_FIXED;
+		long 	    v;
+
+		if (parse_number(&argv[i][3], 1, 99999, &v) != 0) {
+		    fprintf(stderr, "invalid record size: %s\n", argv[i]);
+		    opt_errors++;
+		} else {
+		    main_rec_size = (int) v;
+		    flag_rs = TRUE;
+		    main_rec_format = REC_FIXED;
+		};
 	    };
 	    continue;
 	};
 
         if (strncmp(argv[i], "bs=", 3) == SAME) {
-	    flag_bs = TRUE;
-            sscanf(argv[i], "bs=%d", &main_blk_size);
+	    long 	    v;
+
+	    if (parse_number(&argv[i][3], 18, 99999, &v) != 0) {
+		fprintf(stderr, "invalid block size: %s (18..99999)\n", argv[i]);
+		opt_errors++;
+	    } else {
+		main_blk_size = (int) v;
+		flag_bs = TRUE;
+	    };
 	    continue;
 	};
 
         if (strncmp(argv[i], "vo=", 3) == SAME) {
-	    downstring(&argv[i][3], main_set_name, 6);
-	    downstring(&argv[i][3], main_vol_name, 6);
+	    if (argv[i][3] == '\0' || strlen(&argv[i][3]) > 6) {
+		fprintf(stderr, "invalid volume name: %s (1..6 characters)\n",
+			argv[i]);
+		opt_errors++;
+	    } else {
+		downstring(&argv[i][3], main_set_name, 6);
+		downstring(&argv[i][3], main_vol_name, 6);
+	    };
 	    continue;
 	};
 
         if (strncmp(argv[i], "rf=", 3) == SAME) {
-	    switch (argv[i][3]) {
-              case 'f':
-		main_rec_format = REC_FIXED;
-		break;
-              case 'v':
-		main_rec_format = REC_VARIABLE;
-		break;
-	      default:
-                fprintf(stderr, "unknown record format %c - ignored\n",
-			argv[i][3]);
+	    if (argv[i][4] != '\0' ||
+		(argv[i][3] != 'v' && argv[i][3] != 'f')) {
+		fprintf(stderr, "unknown record format %s (use rf=v or rf=f)\n",
+			argv[i]);
+		opt_errors++;
+	    } else {
+		switch (argv[i][3]) {
+		  case 'f':
+		    main_rec_format = REC_FIXED;
+		    break;
+		  case 'v':
+		    main_rec_format = REC_VARIABLE;
+		    break;
+		};
 	    };
 	    continue;
 	};
 
         if (strncmp(argv[i], "mt=", 3) == SAME) {
-	    tapename = &argv[i][3];
+	    if (argv[i][3] == '\0') {
+		fprintf(stderr, "empty tape name: %s\n", argv[i]);
+		opt_errors++;
+	    } else {
+		tapename = &argv[i][3];
+	    };
 	    continue;
 	};
 
@@ -388,16 +460,24 @@ int main(int argc, char *argv[])
 	main_file_count = 0;
     main_file_list = &argv[i];
 
+    /* Cross-validate sizes (before opening any tape: the create path
+     * opens with O_TRUNC). */
     if (main_rec_size > main_blk_size) {
-	if (flag_rs) {
-	    main_blk_size = main_rec_size;
-            fprintf(stderr, "blocksize adjusted up to recordsize (%d)\n",
-		    main_rec_size);
-	} else {
-	    main_rec_size = main_blk_size;
-            fprintf(stderr, "recordsize adjusted down to blocksize (%d)\n",
-		    main_rec_size);
-	};
+	fprintf(stderr,
+		"record size (%d) exceeds block size (%d)\n",
+		main_rec_size, main_blk_size);
+	opt_errors++;
+    };
+    if (main_rec_format == REC_FIXED && flag_rs &&
+	main_blk_size % main_rec_size != 0) {
+	fprintf(stderr,
+		"block size (%d) must be a multiple of the fixed record size (%d)\n",
+		main_blk_size, main_rec_size);
+	opt_errors++;
+    };
+    if (opt_errors > 0) {
+	fprintf(stderr, "usage errors - nothing done\n");
+	exit(EXIT_FAILURE);
     };
 
     switch (func) {

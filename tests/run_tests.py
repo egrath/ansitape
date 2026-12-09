@@ -49,7 +49,6 @@ EXPECTED_FAILS = {
     "t_wo82_no_stale_label_values": "WO 8.2 malformed HDR2 must fail explicitly",
     "t_wo93_decline_advances": "WO 9.3 declining extraction must advance to next file",
     "t_wo94_two_closing_marks": "WO 9.4 logical EOV is exactly two tape marks",
-    "t_wo54_option_validation": "WO 5.4 malformed numeric options must be rejected",
     "t_b04_append_list_extract": ("WO 8.3 append re-encodes stale encoded dates as "
                                   "timestamps, shifting HDR1 fields"),
 }
@@ -449,14 +448,23 @@ def t_wo94_two_closing_marks(c):
 def t_wo54_option_validation(c):
     c.write("a.txt", "x\n")
     for bad in (["rs=abc"], ["rs=-5"], ["rs=0"], ["bs=-1"], ["bs=0"],
-                ["rs=999999999999"], ["cc=x"], ["rf=x"]):
+                ["rs=999999999999"], ["cc=x"], ["rf=x"], ["cc="], ["vo=toolongname"],
+                ["mt="]):
         rc, _, err = c.run(["-cv"] + bad + ["mt=t.tap", "a.txt"])
         expect(rc != 0, "option %s accepted (exit 0)" % bad)
         expect(err, "option %s: no diagnostic" % bad)
+    # incompatible sizes: record larger than block; block not a multiple
+    rc, _, err = c.run(["-cv", "rs=4096", "mt=t.tap", "a.txt"])
+    expect(rc != 0, "rs > bs accepted")
+    rc, _, err = c.run(["-cv", "rf=f", "rs=600", "mt=t.tap", "a.txt"])
+    expect(rc != 0, "block size not a multiple of fixed record size accepted")
     rc, _, err = c.run(["-tx", "mt=t.tap"])
     expect(rc != 0, "conflicting operations accepted")
     rc, _, err = c.run(["-cZ", "mt=t.tap", "a.txt"])
     expect(rc != 0, "unknown key silently ignored")
+    # valid options keep working
+    rc, _, err = c.run(["-cv", "rf=f", "rs=512", "cc=e", "mt=t.tap", "a.txt"])
+    expect(rc == 0, "valid options rejected: %s" % err)
 
 
 def t_wo94_append_validates_seekable(c):
