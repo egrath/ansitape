@@ -5,10 +5,10 @@ on `ansitape`.  It must be kept up to date at all times: whenever a decision is
 made, a task is completed, or a relevant fact is learned, record it here.
 The full conversation log lives in `.opencode/session.txt`.
 
-**ACTIVE WORK ORDER:** `WORKORDER.md` is the engineering specification for the
-current correctness/reliability effort (phases 0–9, see `PROGRESS.md` for
-live status).  Where the work order conflicts with older decisions below, the
-work order and the newest decision number win.
+**Historical note:** the engineering work order (`WORKORDER.md`) and its
+tracking files (`PROGRESS.md`, `REPORT.md`) were completed and have been
+removed; their content is preserved in git history.  The decisions below
+remain authoritative.
 
 ## What this is
 
@@ -200,9 +200,9 @@ there.  The mtio path is unchanged 1986 logic behind `#ifdef HAVE_MTIO`.
 - [x] Man pages updated (`ansitape.1`, `ansitape.5.tbl` — SIMH image format documented)
 - [x] Manual-page texts built by default (`build/ansitape.1.txt`, `build/ansitape.5.txt`)
 - [x] `docs/examples.txt` written and every command in it verified
-- [x] WORKORDER.md executed: Phases 0–9 complete, REPORT.md written;
-      46/46 tests green in all four build flavors; expected-fail registry
-      empty; nothing pushed
+- [x] Engineering work order executed: Phases 0–9 complete; the
+      work-order tracking files (WORKORDER.md, PROGRESS.md, REPORT.md)
+      were removed after completion — see git history
 - [x] build/ untracked (.gitignore), README.md added, docs sweep, committed
       and pushed to origin (user instruction overrides the work order's
       no-push rule for this final step); origin/master = 2936e17

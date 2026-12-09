@@ -326,3 +326,16 @@ on origin (github.com/egrath/ansitape) — the user explicitly requested
 the push, overriding the work order's no-push rule for this final step.
 Final verification before push: 46/46 in all four flavors, zero
 warnings, clean tree.
+
+Thu 09 Dec 2026 — work-order tracking files removed
+----------------------------------------------------
+User request: "report.md, report.md and workorder.md are no longer
+necessary. Delete them and all references" — read as WORKORDER.md,
+PROGRESS.md and REPORT.md (the duplicated report.md being a typo for
+progress.md).  All three deleted via git rm.  Live references removed:
+README.md documentation list, AGENTS.md header block (now a historical
+note pointing at git history), AGENTS.md status line, and the harness
+comment in tests/run_tests.py (test names keep the t_wo* section
+numbers as identifiers).  The session log itself keeps its historical
+entries — it is an append-only record; this entry notes the removal.
+The engineering record survives in git history.

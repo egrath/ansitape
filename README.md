@@ -71,7 +71,6 @@ described in `ansitape(5)`.
   (roff sources in `src/`)
 - `docs/examples.txt` — worked examples
 - `AGENTS.md` — engineering notes and decision log
-- `PROGRESS.md` / `REPORT.md` — work-order execution record
 - `.opencode/session.txt` — session log
 
 ## License

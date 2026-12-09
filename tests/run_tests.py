@@ -35,7 +35,8 @@ def expect(cond, msg):
         raise Fail(msg)
 
 
-# Registry of confirmed, not-yet-fixed defects (WORKORDER.md references).
+# Registry of confirmed, not-yet-fixed defects from the engineering
+# work order (the section numbers live on in the test names).
 # Empty since the Phase 4 date fixes: every registered defect is corrected.
 EXPECTED_FAILS = {
 }
