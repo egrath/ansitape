@@ -4,7 +4,7 @@
 .SH NAME
 ansitape \- ANSI-standard magtape label program
 .SH SYNOPSIS
-\fIansitape \fPtxrc[wvqfaei3]
+\fIansitape \fPtxrc[wbvqfaei3]
 [mt=\fIdevice-or-image\fP]
 .RS +0.5i
 .br
@@ -121,11 +121,30 @@ fails with a diagnostic and a nonzero exit status unless the
 key letter is given.
 .TP 6
 .I w
-Allow extraction to overwrite existing files.  Without
+Allow extraction to overwrite existing files, and allow raw cloning
+(\fIb\fR) to write a physical destination tape.  Without
 .BR w ,
 .I ansitape
 refuses to replace an existing file, skips it, and reports failure.
 Overwriting an existing symbolic link is never done implicitly.
+.TP 6
+.I b
+Raw tape cloning: copy the complete logical record structure of a tape
+to another medium without interpreting labels, character encodings,
+carriage control or record contents.  The destination is given as the
+first filename argument:
+.sp
+	ansitape -b mt=src.tap dst.tap
+.sp
+	ansitape -b mt=src.tap -            \fI(clone to stdout)\fR
+.sp
+	ansitape -b mt=- dst.tap            \fI(clone from stdin)\fR
+.sp
+Record boundaries, lengths, contents, tape marks, consecutive marks
+and error-flag indicators are preserved; for image sources the copy
+is byte-for-byte exact.  A physical destination tape requires
+.BR w .
+A failed clone removes a destination file it created itself.
 .TP 6
 .I t
 List all of the names on the tape.
@@ -234,6 +253,10 @@ record sizes with a smaller maximum, you must specify
 When the recordsize is manually given, 
 .I ansitape
 does not read disk files to determine the maximum record length.
+Malformed values (non-numeric, negative, zero, larger than 99999)
+are rejected with a nonzero exit status.  A recordsize larger than
+the blocksize is an error, as is a blocksize that is not a multiple
+of a fixed recordsize.
 .TP 6
 .I rs=r
 This is a variant of the 
@@ -245,11 +268,12 @@ Normally, files larger than 100K bytes are not scanned for recordsize.
 Using this option also implies variable-length records.
 .TP 6
 .IR bs= blocksize
-Specify the output blocksize, in bytes.  As many records as will
-fit are crammed into each physical tape block.  ANSI standards
-limit this to 2048 bytes (the default), but you may specify more
-or less.  Be advised that specifying more may prevent some
-systems from reading the tape.
+Specify the output blocksize, in bytes (18 to 99999).  As many
+records as will fit are crammed into each physical tape block.
+ANSI standards limit this to 2048 bytes (the default), but you may
+specify more or less.  Be advised that specifying more may prevent
+some systems from reading the tape.  Malformed values are rejected
+with a nonzero exit status.
 .TP 6
 .I rf=v
 Record format is variable-length.  In other words, they are
@@ -280,6 +304,39 @@ ambitious hacker.)
 Carriage control is embedded.  Carriage control
 characters (if any) are a part of the data records.  This is usually used in
 the case of binary data files.
+.SH "RECORDS, TEXT AND BINARY"
+.LP
+Variable-format records (\fIrf=v\fR, the default) hold one text line
+each.  Under implied carriage control (\fIcc=i\fR, the default) the
+line's terminating newline is removed when the record is written and
+re-added when it is extracted, so plain text round-trips exactly.  A
+final line without a terminating newline becomes an ordinary record;
+extraction adds the newline back (the one documented normalization).
+CRLF input keeps its carriage return.  An oversized line (longer
+than the block size allows) is rejected instead of being split.
+.LP
+Fixed-format records (\fIrf=f\fR) transfer data verbatim; use
+\fIcc=e\fR for binary files so no newline is added or stripped.  The
+block size must be a multiple of the record size, and the final
+physical block is written short, so files whose size is not a
+multiple of the record size are transferred losslessly.  Text files
+under \fIcc=i\fR remain newline-delimited on extraction, as the
+label declares.
+.LP
+The circumflex character (^) is the standard variable-format block
+padding; text records consisting entirely of circumflexes are
+handled correctly.
+.LP
+IBM variable-length records (\fIV\fR) are \fInot\fR supported: the
+format was never correctly implemented, so it is rejected on read
+and on write with a diagnostic, rather than mislabelled tapes being
+produced.
+.SH "EXIT STATUS"
+.I Ansitape
+exits zero only when the requested operation completed successfully.
+A nonzero status reports usage errors, failed or skipped files,
+medium errors and malformed tape images.  A failed clone removes a
+destination file that it created itself.
 .SH FILES
 tape device or SIMH tape image selected by
 .IR mt= ,
@@ -304,16 +361,31 @@ occurrence of a file.
 .LP
 Tape errors are handled ungracefully.
 .LP
-Files with names longer than 80 characters have the name truncated.
-This is a limitation of the ANSI labelling standard.  If the tape is
-made without HDR3 and HDR4 labels (\fI3\fP or \fIi\fP switch), the
-name is limited to 17 characters.
+Files with names longer than 80 characters cannot be archived; they
+are rejected rather than truncated (a truncation could silently
+cause name collisions).  If the tape is made without HDR3 and HDR4
+labels (\fI3\fP or \fIi\fP switch), the name is limited to 17
+characters.
 .LP
-Multi-volume tape sets cannot yet be generated.
-.I ansitape
-will read them just fine, but it won't write them.  When reading a
-continuation volume from a tape image, \fIansitape\fP asks for the
-pathname of the next image.
+Multi-volume tape sets cannot be generated automatically: there is
+no end-of-medium detection for image files (a whole image is one
+volume), and physical end-of-tape support was, by 1986 decision,
+left to the drive.  EOV-continued sets are \fIread\fR transparently;
+when reading a continuation volume from a tape image, \fIansitape\fP
+asks for the pathname of the next image.
+.LP
+HDR3 records are written as spaces.  The OpenVMS RMS attributes they
+could carry are not reconstructed or generated.
+.LP
+Physical tape devices must be configured for variable-block operation
+(e.g. \fImt setblk 0\fR on Linux).  The application verifies the
+device answers a tape status ioctl but cannot detect every
+misconfiguration.  Physical tape support is not hardware-verified.
+.LP
+Raw cloning from a physical device uses the read() zero-return as a
+tape mark and two consecutive zeros as logical end of tape; images
+are copied exactly.  This is a logical transfer, not a bit-level
+copy of the magnetic medium.
 .TP 6
 Note to Systems Programmers:
 .I ansitape

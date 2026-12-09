@@ -127,6 +127,30 @@ Read a multi-volume set: when a continuation tape is needed,
 ansitape asks for the pathname of the next image on the terminal
 (for physical drives it asks you to mount the next reel).
 
+5. RAW TAPE CLONING
+-------------------
+
+Copy a tape without interpreting its contents - labels, encodings
+and record structure are preserved exactly (image sources copy
+byte-for-byte, including non-ANSI tapes, error-flagged records and
+end-of-medium markers):
+
+    ansitape -b mt=original.tap copy.tap
+    cmp original.tap copy.tap              # identical for images
+
+Stream a tape through a pipeline:
+
+    cat original.tap | ansitape -b copy.tap
+    ansitape -b mt=original.tap - | ssh host 'cat > copy.tap'
+
+Clone an image onto a physical tape (deliberate overwrite: -w):
+
+    ansitape -bw mt=master.tap /dev/st0
+
+Cloning a file onto itself is rejected; a failed clone removes a
+destination file it created itself.
+
+
 
 4. NOTES
 --------
