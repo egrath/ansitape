@@ -37,7 +37,6 @@ def expect(cond, msg):
 
 # Registry of confirmed, not-yet-fixed defects (WORKORDER.md references).
 EXPECTED_FAILS = {
-    "t_wo52_record_overflow": "WO 5.2 heap overflow encoding oversized record (cc=e)",
     "t_wo72_fixed_exact_multiple": "WO 7.2 fixed-format padding read back as fake records",
     "t_wo72_fixed_partial": "WO 7.2 short final fixed record must round-trip losslessly",
     "t_wo75_empty_record_cc_e": "WO 7.5 empty logical record ends extraction under cc=e",

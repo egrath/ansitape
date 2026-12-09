@@ -110,6 +110,13 @@ skipped), 8.5 (code correct: HDR1 = FIRST 17 chars; comment wrong),
   t_b08b_variable_no_newline_at_all (3-byte file without any newline used
   to loop forever too — 104 MB in 5 s), t_b08c_empty_file_is_empty_tapefile
   (empty file = valid zero-block file section).
+- After 5.4 (CLI validation) and 5.2 (overflow validation): 15 passed,
+  12 expected failures, 0 failed, 0 stale (both flavors).  The 5.2 fix
+  validates the encoded record size (prefix + data + offset) against an
+  empty block in ansi_write and rejects it there; the pre-scan now counts
+  newlines per carriage-control mode (cc=i strips, cc=e/f keep), so
+  cc=e lines exactly filling a block are correctly rejected as too big,
+  and write_file marks tape_errors for the exit status.
 
 ## Git commits
 

@@ -312,11 +312,15 @@ int tape_open(const char *path, int flags)
 
 int tape_close(void)
 {
-    if (tfd > 2)		/* never close standard streams */
-	close(tfd);
+    int 	    r = 0;
+
+    if (tfd > 2) {		/* never close standard streams */
+	if (close(tfd) != 0)
+	    r = -1;
+    };
     tfd = -1;
     tkind = TK_NONE;
-    return 0;
+    return r;
 }
 
 /*

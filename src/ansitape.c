@@ -182,6 +182,7 @@ char		main_car_control = CC_IMPLIED;	/* carriage control */
 
 char	      **main_file_list;
 int		main_file_count;
+int		tape_errors = 0;	/* failed operations, for exit status */
 
 /* One 80-byte label record, used while scanning. */
 static struct {
@@ -527,7 +528,9 @@ int main(int argc, char *argv[])
         fprintf(stderr, "specify one of -t, -x, -c, -r\n");
 	exit(EXIT_FAILURE);
     };
-    exit(0);
+    if (tape_close() != 0)
+	tape_errors++;
+    exit(tape_errors > 0 ? EXIT_FAILURE : EXIT_SUCCESS);
 }
 
 
@@ -677,11 +680,16 @@ int write_file(char *fn)
 	    tcb.rec_size = 0;
 	    rlen = 4;		/* line length field */
 	    while ((cch = getc(fp)) != EOF) {
-		rlen++;
 		if (cch == '\n') {
+		    /* implied carriage control strips the newline;
+		     * other modes keep it as part of the record. */
+		    if (main_car_control != CC_IMPLIED)
+			rlen++;
 		    tcb.rec_size = max(tcb.rec_size, rlen);
 		    rlen = 4;	/* line length field */
 		    saw_nl = TRUE;
+		} else {
+		    rlen++;
 		};
 	    };
 	    if (ferror(fp)) {
@@ -702,14 +710,17 @@ int write_file(char *fn)
     };
 
     if (tcb.rec_size > tcb.blk_size) {
-        fprintf(stderr, "%s recordsize (%d) is too big for blocksize - ignored\n", fn, tcb.rec_size);
+        fprintf(stderr, "%s recordsize (%d) is too big for blocksize - file skipped\n", fn, tcb.rec_size);
+	tape_errors++;
 	return END_OF_FILE;
     };
 
     ansi_open(FWRITE);
     do {
 	rc = write_record(fp);
-    } while (rc != END_OF_FILE);
+    } while (rc != END_OF_FILE && rc >= 0);
+    if (rc < 0)
+	tape_errors++;
 
     ansi_close();
     if (!flag_stdio)
@@ -767,7 +778,11 @@ int write_record(FILE *fp)
 	rl = strlen(linebuf);
     };
 
-    ansi_write(linebuf, rl);
+    if (ansi_write(linebuf, rl) != 0) {
+	free(linebuf);
+	tape_errors++;
+	return -1;
+    };
     free(linebuf);
     return 0;
 }
@@ -1012,6 +1027,10 @@ int ansi_write(char rec[], int len)
 
     if (!tcb.buffer) {
 	tcb.buffer = malloc(tcb.blk_size);
+	if (tcb.buffer == NULL) {
+	    fprintf(stderr, "out of memory for tape block\n");
+	    return -1;
+	};
 	tcb.next = 0;
 	tcb.char_count = tcb.blk_size;
         fill(tcb.buffer, tcb.blk_size, '^');
@@ -1021,12 +1040,25 @@ int ansi_write(char rec[], int len)
 	iscntrl((unsigned char) rec[len - 1]))
         rec[--len] = '\0';
 
-    /* Check to see if we will run off the end of the block. */
+    /* The record must fit into an EMPTY block: prefix, data and the
+     * block offset have to leave the physical block boundary intact.
+     * Records that cannot fit are rejected instead of being split or
+     * silently overrunning the buffer. */
     overhead = (tcb.rec_format == REC_VARIABLE) ? 4 : 0;
+    if (len + overhead + tcb.blk_offset > tcb.blk_size) {
+	fprintf(stderr,
+		"record of %d bytes (+%d overhead) does not fit in a %d byte block - rejected\n",
+		len, overhead, tcb.blk_size);
+	return -1;
+    };
+
     if (len + overhead + tcb.next > tcb.blk_size) {
 
 	/* Write the old tape block. */
-	write_tape(tcb.buffer, tcb.blk_size);
+	if (write_tape(tcb.buffer, tcb.blk_size) < 0) {
+	    fprintf(stderr, "write error on tape medium\n");
+	    return -1;
+	};
 	tcb.blk_count++;
 
 	/* Check for physical end of tape. */

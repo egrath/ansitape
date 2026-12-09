@@ -170,6 +170,11 @@ def check_ansi_volume(elements, expect_files=None, strict_eov=False):
         if len(remaining) == 1 and isinstance(remaining[0], Mark):
             return files            # trailer mark + one closing mark = logical EOV
         if len(remaining) == 2 and isinstance(remaining[0], Mark) and isinstance(remaining[1], Mark):
+            if files and strict_eov:
+                # trailer mark already counted: this is a third mark
+                raise AssertionError("three closing tape marks (logical EOV is a double mark)")
+            if not files:
+                return files        # empty volume: VOL1 + double mark is correct
             if strict_eov:
                 raise AssertionError("three closing tape marks (logical EOV is a double mark)")
             return files            # historical 3-mark tail tolerated
