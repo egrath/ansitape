@@ -36,8 +36,8 @@ def expect(cond, msg):
 
 
 # Registry of confirmed, not-yet-fixed defects (WORKORDER.md references).
+# Empty since the Phase 4 date fixes: every registered defect is corrected.
 EXPECTED_FAILS = {
-    "t_wo83_historical_date": "WO 8.3 pre-2000 mtime corrupts label date fields",
 }
 
 
@@ -425,7 +425,7 @@ def t_b16_ibm_variable_rejected(c):
 
 def t_wo83_historical_date(c):
     c.write("old.txt", "x\n")
-    os.utime(c.path("old.txt"), (654604800, 654604800))   # 1990-12-25
+    os.utime(c.path("old.txt"), (662083200, 662083200))   # 1990-12-25 UTC (day 359)
     rc, _, err = c.run(["-cv", "mt=t.tap", "old.txt"])
     expect(rc == 0, "create rc=%d %s" % (rc, err))
     els, _ = c.parse_tap("t.tap")
@@ -581,6 +581,33 @@ def t_wo94_append_validates_seekable(c):
     expect(out == b"", "append to pipe wrote tape bytes to stdout")
 
 
+def t_b17_long_filename(c):
+    # 80-character filename: HDR1 carries the first 17 chars, HDR4 the
+    # rest; round trip must preserve the name exactly
+    name = "abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdefgh"
+    expect(len(name) == 80, "fixture name length")
+    c.write(name, "content\n")
+    rc, _, err = c.run(["-cv", "mt=t.tap", name])
+    expect(rc == 0, "create rc=%d %s" % (rc, err))
+    els, _ = c.parse_tap("t.tap")
+    groups = simhtape.check_ansi_volume(els)
+    hdr1name = groups[0][0]["name"]
+    expect(hdr1name == name[:17].upper(),
+           "HDR1 must hold the first 17 chars (uppercased), got %r" % hdr1name)
+    out = c.outdir()
+    rc, _, _ = c.run(["-x", "mt=" + c.path("t.tap")], cwd=out)
+    expect(rc == 0, "extract")
+    expect(c.read(os.path.join("out", name)) == b"content\n", "long-name round trip")
+
+
+def t_b18_filename_too_long_rejected(c):
+    name = "x" * 81
+    c.write(name, "content\n")
+    rc, _, err = c.run(["-cv", "mt=t.tap", name])
+    expect(rc != 0, "81-character name silently truncated")
+    expect(b"longer than 80" in err, "no explanation: %s" % err)
+
+
 ALL_TESTS = [
     t_b01_text_roundtrip,
     t_b02_create_stdout_equals_file,
@@ -602,6 +629,8 @@ ALL_TESTS = [
     t_wo75_empty_record_cc_f,
     t_b15_variable_control_char_line,
     t_b16_ibm_variable_rejected,
+    t_b17_long_filename,
+    t_b18_filename_too_long_rejected,
     t_wo83_historical_date,
     t_wo66_append_truncates_stale,
     t_wo55_no_path_traversal,

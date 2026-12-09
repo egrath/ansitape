@@ -141,8 +141,8 @@ struct tape_control_block {
     int 	    generation;
     int 	    genversion;
     char	    file_access;
-    long	    created;
-    long	    expires;
+    time_t	    created;
+    time_t	    expires;
     int 	    density;
     int 	    blk_count;
     int 	    blk_offset;
@@ -217,7 +217,7 @@ int scan_labels(void);
 void make_labels(int type);
 int write_labels(void);
 int read_labels(void);
-int ansi_date(long mtime);
+void ansi_date_field(char out[], time_t mtime);
 int write_tape(char buffer[], int buflen);
 int read_tape(char buffer[], int buflen);
 void skip_past_marks(int count);
@@ -671,6 +671,14 @@ int write_file(char *fn)
 
     strncpy(tcb.unix_filename, tail(fn), 80);
     tcb.unix_filename[80] = '\0';
+    if (strlen(tail(fn)) > 80) {
+	fprintf(stderr,
+		"%s: filename longer than 80 characters - file skipped\n",
+		fn);
+	tape_errors++;
+	fclose(fp);
+	return END_OF_FILE;
+    };
     if (verbose)
         fprintf(stderr, "r %-17s", tcb.unix_filename);
 
@@ -1185,6 +1193,13 @@ static int ansi_next_block(void)
 	if (r > 0) {
 	    tcb.next = 0;
 	    tcb.char_count = r;
+	    if (tcb.blk_offset > 0) {
+		/* HDR2 block offset: skip the first n bytes of every
+		 * data block (WO 8.4). */
+		if (tcb.blk_offset >= r)
+		    return record_error("block offset exceeds block length");
+		tcb.next = tcb.blk_offset;
+	    };
 	    return r;
 	};
 	if (r == 0 || r == T_READ_EOM) {
@@ -1486,21 +1501,20 @@ void mount_tape(void)
     }
 
     tcb.mounted = TRUE;
-    sscanf((char *) &vol1, "vol1%6c%c",
-	   tcb.vol_name,
-	   &tcb.vol_access
-	);
+    memcpy(tcb.vol_name, vol1.label, 6);
     tcb.vol_name[6] = '\0';
+    tcb.vol_access = vol1.access;
 
     if (tcb.ibm_format) {
-        sscanf(&vol1.owner[4], "%10c", tcb.owner);
+	memcpy(tcb.owner, &vol1.owner[4], 10);
 	tcb.owner[10] = '\0';
     } else {
-        sscanf(vol1.owner, "%14c%*28c%1d",
-	       tcb.owner,
-	       &tcb.ansi_level
-	    );
+	memcpy(tcb.owner, vol1.owner, 14);
 	tcb.owner[14] = '\0';
+	if (vol1.ansi_level >= '0' && vol1.ansi_level <= '9')
+	    tcb.ansi_level = vol1.ansi_level - '0';
+	else
+	    tcb.ansi_level = 0;
     };
 
     if (verbose)
@@ -1509,62 +1523,142 @@ void mount_tape(void)
 
 
 /*
+ * Parse a fixed-width numeric label field.  Returns -1 when any
+ * character is not a decimal digit.
+ */
+
+static int field_num(const char p[], int width)
+{
+    int v = 0;
+    int i;
+
+    for (i = 0; i < width; i++) {
+	if (p[i] < '0' || p[i] > '9')
+	    return -1;
+	v = v * 10 + (p[i] - '0');
+    };
+    return v;
+}
+
+
+/*
  * Extract the information from a set of headers fetched by
- * read_labels().
+ * read_labels().  Every field is parsed into a local, validated, and
+ * only then stored, so malformed labels never leave stale values in
+ * the tape control block.  Returns 0, or -1 with a diagnostic when
+ * the label set is unusable.
  */
 
 int scan_labels(void)
 {
-    int 	    created, expires;
+    int blklen, reclen, offset, fmt, n;
+    char tmp[82];
+    int is_hdr, is_trailer;
 
-    sscanf((char *) &hdr4, "%*3c4%63c", tcb.tape_filename2);
-    tcb.tape_filename2[63] = '\0';
+    is_hdr = (strncmp(hdr1.header, "hdr", 3) == 0 && hdr1.header[3] == '1');
+    is_trailer = !is_hdr &&
+		 (strncmp(hdr1.header, "eof", 3) == 0 ||
+		  strncmp(hdr1.header, "eov", 3) == 0) &&
+		 hdr1.header[3] == '1';
 
-    sscanf((char *) &hdr1, "%*3c1%17c%6c%4d%4d%4d%2d",
-	   tcb.tape_filename1,
-	   tcb.set_name,
-	   &tcb.reel_count,
-	   &tcb.file_count,
-	   &tcb.generation,
-	   &tcb.genversion);
-    tcb.tape_filename1[17] = '\0';
-    tcb.set_name[6] = '\0';
-
-    sscanf(hdr1.created, " %5d %5d%c%6d%13c",
-	   &created,
-	   &expires,
-	   &tcb.file_access,
-	   &tcb.blk_count,
-	   tcb.tapesys);
-    tcb.tapesys[13] = '\0';
-    tcb.created = created;
-    tcb.expires = expires;
-
-    sscanf((char *) &hdr2, "%*3c2%c%5d%5d%1d%1d%*19c%c%*13c%2d",
-	   &tcb.rec_format,
-	   &tcb.blk_size,
-	   &tcb.rec_size,
-	   &tcb.density,
-	   &tcb.reel_switch,
-	   &tcb.car_control,
-	   &tcb.blk_offset);
-
-    if (tcb.rec_format != REC_FIXED && tcb.rec_format != REC_VARIABLE) {
-	fprintf(stderr, "unsupported record format '%c' in HDR2\n",
-		tcb.rec_format);
+    if (!is_hdr && !is_trailer) {
+	fprintf(stderr, "missing or malformed HDR1/EOF1 label\n");
 	tape_errors++;
 	return -1;
     };
 
+    if (is_trailer) {
+	/* After the data the interesting field is the real block
+	 * count; the other trailer fields repeat the headers. */
+	if ((n = field_num(hdr1.blockcount, 6)) < 0) {
+	    fprintf(stderr, "invalid block count in EOF1/EOV1\n");
+	    tape_errors++;
+	    return -1;
+	};
+	tcb.blk_count = n;
+	return 0;
+    };
+
+    /* HDR2 is required in a header label set. */
+    if (strncmp(hdr2.header, "hdr", 3) != 0 || hdr2.header[3] != '2') {
+	fprintf(stderr, "missing or malformed HDR2 label\n");
+	tape_errors++;
+	return -1;
+    };
+
+    memcpy(tcb.tape_filename1, hdr1.name, 17);
+    tcb.tape_filename1[17] = '\0';
+    memcpy(tcb.tape_filename2, hdr4.name2, 63);
+    tcb.tape_filename2[63] = '\0';
+    memcpy(tcb.set_name, hdr1.fileset, 6);
+    tcb.set_name[6] = '\0';
+
+    if ((n = field_num(hdr1.volume_num, 4)) < 0) {
+	fprintf(stderr, "invalid volume sequence number in HDR1\n");
+	tape_errors++;
+	return -1;
+    };
+    tcb.reel_count = n;
+    if ((n = field_num(hdr1.file_num, 4)) < 0) {
+	fprintf(stderr, "invalid file sequence number in HDR1\n");
+	tape_errors++;
+	return -1;
+    };
+    tcb.file_count = n;
+    if ((n = field_num(hdr1.gen, 4)) < 0) {
+	fprintf(stderr, "invalid generation number in HDR1\n");
+	tape_errors++;
+	return -1;
+    };
+    tcb.generation = n;
+    if ((n = field_num(hdr1.genver, 2)) < 0) {
+	fprintf(stderr, "invalid generation version in HDR1\n");
+	tape_errors++;
+	return -1;
+    };
+    tcb.genversion = n;
+    if (field_num(hdr1.blockcount, 6) < 0) {
+	fprintf(stderr, "invalid block count in HDR1\n");
+	tape_errors++;
+	return -1;
+    };
+
+    fmt = hdr2.recfmt;
+    if (fmt != REC_FIXED && fmt != REC_VARIABLE) {
+	fprintf(stderr, "unsupported record format '%c' in HDR2\n", fmt);
+	tape_errors++;
+	return -1;
+    };
+    if ((blklen = field_num(hdr2.blocklen, 5)) < 1) {
+	fprintf(stderr, "invalid block length in HDR2\n");
+	tape_errors++;
+	return -1;
+    };
+    if ((reclen = field_num(hdr2.reclen, 5)) < 0 || reclen > blklen) {
+	fprintf(stderr, "invalid record length in HDR2\n");
+	tape_errors++;
+	return -1;
+    };
+    if ((offset = field_num(hdr2.block_offset, 2)) < 0 || offset > blklen) {
+	fprintf(stderr, "invalid block offset in HDR2\n");
+	tape_errors++;
+	return -1;
+    };
+
+    tcb.rec_format = fmt;
+    tcb.blk_size = blklen;
+    tcb.rec_size = reclen;
+    tcb.blk_offset = offset;
+    tcb.density = (hdr2.density >= '0' && hdr2.density <= '9')
+			? hdr2.density - '0' : 0;
+    tcb.reel_switch = (hdr2.vol_switch == '1');
+    tcb.car_control = hdr2.carriage_control;
+    tcb.file_access = hdr1.access;
+
     memset(tcb.unix_filename, 0, sizeof(tcb.unix_filename));
-    {
-	char tmp[82];
-
-	sprintf(tmp, "%.17s%.63s", tcb.tape_filename1, tcb.tape_filename2);
-	sscanf(tmp, "%80s", tcb.unix_filename);
-    }
+    sprintf(tmp, "%.17s%.63s", tcb.tape_filename1, tcb.tape_filename2);
+    sscanf(tmp, "%80s", tcb.unix_filename);
     tcb.unix_filename[80] = '\0';
-
 
     return 0;
 }
@@ -1578,11 +1672,13 @@ int scan_labels(void)
 void make_labels(int type)
 {
     char	    scratch[90];
+    char	    cdate[7], edate[7];
     int 	    namelen;
 
     /*
-     * Split up unix_filename into two parts. First is rightmost 17
-     * characters of name, second is other characters, up to 63.
+     * Split up unix_filename into two parts: the FIRST 17 characters
+     * go into HDR1 (tape_filename1), the rest into HDR4
+     * (tape_filename2), per ISO 1001.
      */
 
     namelen = strlen(tcb.unix_filename);
@@ -1600,9 +1696,11 @@ void make_labels(int type)
 	    tcb.file_count,
 	    tcb.generation,
 	    tcb.genversion);
-    sprintf(&scratch[41], " %05d %05d%1c%06d%-13.13s%7c",
-	    ansi_date(tcb.created),
-	    ansi_date(tcb.expires),
+    ansi_date_field(cdate, tcb.created);
+    ansi_date_field(edate, tcb.expires);
+    sprintf(&scratch[41], "%.6s%.6s%1c%06d%-13.13s%7c",
+	    cdate,
+	    edate,
 	    tcb.file_access,
 	    tcb.blk_count,
 	    tcb.tapesys,
@@ -1702,6 +1800,11 @@ int read_labels(void)
     for (; l > 0; memset(&label_record, 0, sizeof(label_record)),
 		 l = read_tape((char *) &label_record,
 			       sizeof(label_record))) {
+	if (l != sizeof(label_record)) {
+	    fprintf(stderr, "label record is %d bytes, not 80\n", l);
+	    tape_errors++;
+	    return END_OF_SET;
+	};
 	if (label_type == UNKNOWN_LABEL ||
 	    strncmp(label_record.header, labels[label_type], 3) != 0)
 	    continue;
@@ -1730,18 +1833,34 @@ int read_labels(void)
 
 
 /*
- * Return an integer with an ANSI date for the time of creation
- * (actually, last modification) of a file.
+ * Encode a UNIX timestamp into the ANSI "bYYDDD" label date field
+ * (6 characters): space, two-digit year, three-digit 1-BASED day of
+ * the year.  The standard has no century encoding; years are modulo
+ * 100 (the classic Y2K ambiguity, documented).  A zero time means
+ * "unspecified" and is written as a blank field.
  */
 
-int ansi_date(long mtime)
+void ansi_date_field(char out[], time_t mtime)
 {
     struct tm	   *tm;
+    int 	    yy;
 
-    if (mtime == 0)
-	mtime = time(NULL);
+    out[6] = '\0';
+    if (mtime == 0) {
+	memset(out, ' ', 6);	/* unspecified date */
+	return;
+    };
     tm = gmtime(&mtime);
-    return  1000 * (tm->tm_year + 1900 - 2000) + tm->tm_yday;
+    if (tm == NULL) {
+	fprintf(stderr, "cannot convert file timestamp - blank date used\n");
+	tape_errors++;
+	memset(out, ' ', 6);
+	return;
+    };
+    yy = tm->tm_year % 100;
+    if (yy < 0)
+	yy += 100;
+    sprintf(out, " %02d%03d", yy, tm->tm_yday + 1);
 }
 
 /*
