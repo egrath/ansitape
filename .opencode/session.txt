@@ -1,0 +1,220 @@
+OPCODE SESSION LOG — ansitape rework
+=====================================
+
+This file is a running log of the working session (user requests, discussion,
+decisions, implementation steps, results).  Kept up to date at all times.
+Decisions are also mirrored in AGENTS.md.
+
+Wed 09 Dec 2026 — initial request (Plan mode)
+----------------------------------------------
+User asked to modify "ansitape" (1986 ANSI-labelled-tape utility, K&R C in
+src/), with these goals:
+  1. compile cleanly on recent macOS and Linux,
+  2. work with SIMH tape files instead of physical tape devices,
+  3. remove physical-tape functionality on macOS via #ifdef,
+  4. update the build system: build in build/, plain Makefiles.
+Also (highest priority): create AGENTS.md for decisions and
+.opencode/session.txt as a conversation log; keep both current.
+
+Code review findings (recorded for the record):
+- K&R definitions throughout; implicit int; alloca.h (absent on macOS);
+  bcopy/bzero; extern int errno; sys/mtio.h (absent on macOS);
+- sscanf %d into long fields (created/expires) — 64-bit UB;
+- sprintf "%.17s%.63s" into char[80] — 1-byte overflow;
+- sscanf %17c into char[13] tapesys; %6c/%63c without NUL termination;
+- HDR2 scan skips 15 chars but block_offset needs %*14c (latent parse bug);
+- stray debug print `fprintf(stderr, "block_count=%d\n", ...)` in make_labels;
+- main(): uninitialized i / negative file count when argc < 2;
+- ansi_write could overflow the block buffer for lines within 4 bytes of
+  blk_size (fgets bound did not reserve the 4-digit length prefix);
+- tape I/O funnels through: open() in main, read_tape/write_tape,
+  tape() ioctl helper (MTWEOF/MTFSF/MTBSF/MTOFFL), skip_past_marks.
+
+Plan-mode decision round 1 (user answered via prompts):
+  1. Tape selection: AUTO-DETECT (device -> mtio backend, else SIMH image).
+  2. Physical tape support survives on Linux only, behind #ifdef.
+  3. Default tape: stdin/stdout, tar-style ("in the spirit of other unix
+     tools like tar").
+  4. Multi-volume: prompt for the next tape's path.
+
+Plan-mode decision round 2:
+  5. "We will use ANSI-C everywhere when getting rid of K&R." Clarified to:
+     STRICT ISO C90 (-std=c89 -pedantic), declarations at block top, /* */
+     comments, no C99 features.
+
+Implementation-phase decisions (recorded in AGENTS.md as 3, 5, 7, 8):
+  - mt=- selects stdio tape explicitly; -f composes with stdio tape
+    (create: data=stdin/tape=stdout; extract: tape=stdin/data=stdout);
+    append to a pipe is an error (needs backward space).
+  - Build: plain POSIX Makefile at root, sources stay in src/, artifacts in
+    build/; -std=c89 -pedantic -Wall -Wextra; _POSIX_C_SOURCE for POSIX
+    symbols in strict mode; uname -s decides -DHAVE_MTIO (never on Darwin).
+  - SIMH .tap format: record = <len32-le><data>[pad]<len32-le>; len 0 = tape
+    mark; 0xFFFFFFFF = EOM; high bit = error record (read as data).
+    One record = one tape block.
+  - MTBSF implemented for images by walking record boundaries backwards,
+    ending on the beginning-of-tape side of the spaced-over file mark
+    (verified: append then overwrites the second of the two closing marks,
+    yielding a valid single-mark boundary).
+
+Wed 09 Dec 2026 — implementation (Build mode)
+----------------------------------------------
+1. Created AGENTS.md and this log before touching code.
+2. Added src/tapedio.h, src/tapedio.c: tape medium abstraction.
+   - backends: SIMH image file (always), physical mtio device (#ifdef
+     HAVE_MTIO), stdio stream (fd 0/1 for mt=- / no mt=).
+   - tape_open(path, flags): auto-detects via fstat (regular/fifo -> image
+     or stream; char/block -> device, refused with a clear message where
+     mtio is not compiled in); O_CREAT|O_TRUNC passed only for -c (CREATE).
+   - tape_read_block(): image/stream reads a full SIMH record and emulates
+     Unix tape-driver semantics: returns min(record, buflen), discards the
+     remainder, returns 0 once when crossing a tape mark.
+   - tape_write_block(): writes <len><data>[pad]<len>.
+   - tape_space(): T_WEOF (write zero words), T_FSF (skip forward over n
+     marks), T_BSF (backward walk, seekable images only), T_OFFL (no-op).
+3. Rewrote src/ansitape.c to strict C90: prototypes for all functions,
+   malloc/free instead of alloca, memcpy/memset instead of bcopy/bzero,
+   fcntl.h, errno macro, all fixes listed above, tape access only via
+   tapedio. Label layout/logic byte-identical otherwise. SYSID bumped to
+   UNIXTAPEV2.1 (writes into the HDR1 "tapesys" field).
+4. src/tables.c wrapped in #ifdef EBCDIC (with a dummy typedef so a
+   -pedantic build without EBCDIC has no empty translation unit).
+5. Makefile rewritten: build/ output, uname detection, clean/install/man
+   targets, PREFIX support.
+6. Man pages: ansitape.1 documents mt= device-or-image auto-detection,
+   stdin/stdout default, SIMH format; ansitape.5.tbl gains a SIMH image
+   format section.
+7. Verification on macOS (clang), with the following course of events:
+
+   a. First build: two -Wunused-parameter warnings for the empty mtio
+      stub -> device_space() is now compiled only under HAVE_MTIO.
+      Clean build afterwards (0 warnings with -std=c89 -pedantic -Wall
+      -Wextra).
+
+   b. VARIABLE round trip initially produced one extra trailing byte per
+      file.  Diagnosis: the variable-format fgets bound (rec_size - 3)
+      cut the newline off the longest line, which then surfaced as a
+      spurious empty ("0004") record.  Fixed: bound = rec_size - 2
+      (data max rec_size-4 plus the stripped newline).  Round trip then
+      byte-exact.
+
+   c. FIXED binary round trip initially differed.  Two original 1986
+      defects surfaced:
+      - ansi_read appends a newline to every record under implied
+        carriage control (format semantics, NOT a bug) -> binary data
+        must be taped with cc=e; test adjusted.
+      - the writer emitted a SHORT final block; the reader discarded a
+        record that did not fit entirely in the remaining block and
+        then even parsed trailer labels as data.  Fixed on the write
+        side: tail blocks are padded to full blocksize with the ANSI
+        '^' filler (decision 10).  Data is now always intact; the final
+        partial fixed record is returned with '^' padding.
+
+   d. A stray 0x03 byte appeared at end of extracted fixed files.
+      Root cause: ansi_getc() signalled end-of-file by returning the
+      constant END_OF_FILE == 3, which is also a legal data byte; the
+      read loop stored it before noticing eof.  Fixed: ansi_getc now
+      returns data bytes 0..255 (unsigned char) and -1 at eof, and
+      ansi_read checks the value (decision 9).  This bug existed in the
+      1986 original.
+
+   e. Two failed test runs were self-inflicted usage errors, recorded
+      here because they cost time: modifier options (mt= etc.) stop the
+      option parser, so they must precede filenames; and key letters
+      must share argv[1] (-cv, not -c -v).  Both match the 1986
+      program's behavior and are documented in AGENTS.md.
+
+   f. Verified .tap structure by parsing every record: VOL1, per file
+      HDR1-4 / data / EOF1-4 with a single mark after each; append (-r)
+      correctly rewrites the second of the closing marks into a single
+      separator (MTBSF lands between the two marks); image ends with
+      the trailer mark plus the closing double mark (three total, same
+      as the 1986 program).
+
+   g. Error paths verified: character device on macOS -> clean "physical
+      tape devices are not supported on this platform" message; empty
+      image -> "no VOL1 header record"; append to a pipe would fail in
+      image_backward with an explanatory message.
+
+   h. EBCDIC-enabled build (make EBCDIC=-DEBCDIC) compiles clean.
+      Additionally guarded the EBCDIC read conversion to positive read
+      lengths (decision 11).
+
+   i. `make install PREFIX=<scratch>` verified: binary, man1, man5 land
+      in the right places.
+
+   Final suite (create/list/extract/append via image files, pipes in
+   both directions, stdout==file identity, fixed binary integrity,
+   error paths): ALL PASSED, zero compiler warnings.
+
+   Linux validation remains open (no Linux or docker on this machine);
+   recorded as pending in AGENTS.md.
+
+Wed 09 Dec 2026 — manual-page text targets
+-------------------------------------------
+User request: "When building, also build a ansitape.1.txt and
+ansitape.5.txt file. These are the manual pages for the tool, their
+sources are in the src/ directory."
+
+Plan-mode discussion and decision (recorded as AGENTS.md decision 12):
+  - build/ansitape.1.txt  = nroff -Tascii -man src/ansitape.1 | col -b
+  - build/ansitape.5.txt  = tbl src/ansitape.5.tbl | nroff -Tascii -man | col -b
+    (section-5 source contains .TS tables and needs tbl; col -b replaces
+    the 1986 colcrt, which is no longer ubiquitous)
+  - part of the DEFAULT build (all: bin + texts); `make docs` alias for
+    texts only; raw-source fallback with a warning if tbl/nroff/col are
+    missing or fail — docs must never break the build; fallback uses
+    command -v checks plus a non-empty-output test (a pipeline's exit
+    status alone would hide a missing nroff).
+  - user decision: the .txt files are NOT installed; make install keeps
+    binary + roff man pages only.
+
+Implementation: Makefile gained TXT variable, the two rules (silent @
+recipes, order-only | $(BUILD) prerequisite, .tmp staging file so a
+failed format pass never leaves an empty .txt), docs target, and
+.PHONY update.  install/clean unchanged.
+
+Verification: fresh make produces both .txt files; ESC and backspace
+byte scan clean; section-5 .TS tables render as ASCII box tables;
+touching a man source regenerates only its text; make docs works;
+restricted-PATH run exercised the fallback (warning + raw roff copy,
+byte-identical to the source); full round-trip suite re-passed;
+PREFIX install unchanged.
+
+During verification the formatter exposed three roff-source defects
+(all fixed, see AGENTS.md decision 12): the SYNOPSIS's `\[`/`\]`
+escapes (old-troff leftovers that modern groff mis-parses, mangling
+the synopsis), a troff colour escape `\m` eating the literal "mt=" in
+the synopsis, and a dangling `.TP 6` before `.SH FILES` in the
+original 1986 file ("input trap pending" warning).  The formatting
+pipeline also needed GROFF_NO_SGR=1: modern groff emits ANSI SGR
+escape sequences which col -b does not strip.
+
+Wed 09 Dec 2026 — docs/examples.txt
+------------------------------------
+User request: an examples file in docs/ covering at least (a) creating
+an ANSI tape from host files (image and physical) and (b) extracting
+files (image and physical).
+
+Created docs/examples.txt: quick reference (function letters,
+modifiers, media model), creating tapes (image via mt=, stdout/mt=-,
+physical device, vo=, globbing), extracting (all files, quoted
+wildcards, query mode, physical device, -f to stdout), listing,
+append (and its seekability requirement), binary archiving
+(rf=f rs= cc=e), pipeline archiving with -f, multi-volume note,
+format and build notes.
+
+Writing it surfaced a real bug: yes_or_no() took query answers from
+stdin unconditionally (except for -f writes), so `-xq` with the tape
+piped through stdin consumed tape bytes as answers.  Fixed: stdin is
+treated as busy when it carries the tape (mt=- / no mt= with -t/-x)
+or file data (-f with -c/-r); answers then come from /dev/tty, with
+the old stdin fallback when no terminal exists (AGENTS.md decision
+13).  examples.txt notes that -q with a piped tape needs a terminal.
+
+Verification: every command form in examples.txt was executed against
+the test corpus: create image, vo= label check (VOL1BACKUP), stdout
+create, extract all, quoted wildcard, -xq with 'y' (extracts) and 'n'
+(skips), -xf to stdout piped into cmp, append + relist, fixed binary
+create/extract byte-compare, piped listing.  All pass; build still
+warning-free.

@@ -1,0 +1,136 @@
+ANSITAPE EXAMPLES
+=================
+
+Quick reference:
+
+    ansitape <function letters> [modifiers...] [filenames...]
+
+    Function letters (combine in the FIRST argument, e.g. -cv):
+        c  create a new tape          r  append files to a tape
+        x  extract files from tape    t  list tape contents
+        v  verbose                    q  ask before each file
+        f  archive data on stdin/stdout instead of disk files
+
+    Modifiers (separate arguments, ALL BEFORE any filenames):
+        mt=<medium>   the tape: a physical device, a SIMH tape
+                      image file, or - for standard input/output.
+                      Without mt=, the tape is read from stdin
+                      (-t/-x) or written to stdout (-c/-r), tar style.
+        vo=<name>     volume/set name (default: your login name)
+        rs=<n>        record size (implies fixed format; rs=r = scan)
+        bs=<n>        block size (default 2048)
+        rf=f|v        fixed / variable record format (default v)
+        cc=i|f|e      carriage control: implied / fortran / embedded
+
+    Note: the tape medium is auto-detected.  A character or block
+    device is used as a real tape drive (where the OS still supports
+    them, e.g. Linux); anything else is a SIMH-format image file.
+
+
+1. CREATING AN ANSI TAPE FROM HOST FILES
+----------------------------------------
+
+Create a tape image file from two host files:
+
+    ansitape -cv mt=backup.tap notes.txt report.txt
+
+The image backup.tap starts with an ANSI VOL1 label and contains one
+labelled file per argument.  Only the last pathname component of each
+argument is recorded on the tape:
+
+    ansitape -cv mt=backup.tap src/*.c        # shell expands the glob
+
+Choose the volume name, and write the image to stdout instead of
+naming it (both forms are equivalent):
+
+    ansitape -cv vo=BACKUP src/*.c > backup.tap
+    ansitape -cv vo=BACKUP mt=- src/*.c > backup.tap
+
+Create a tape on a physical device (Linux and other systems with
+tape support; macOS builds have no physical tape support):
+
+    ansitape -cv mt=/dev/st0 notes.txt report.txt      # SCSI tape
+
+Use a rewinding device (/dev/st0) unless you manage positioning
+yourself; no-rewind devices (/dev/nst0) resume where the last
+command left off.
+
+Text files are written in ANSI variable-length record format (D):
+each line becomes a record, the newline is stripped, and the record
+lengths are recorded in the HDR2 label.  Tapes written this way are
+readable by VAX/VMS and other ANSI-labelled-tape systems.
+
+
+2. EXTRACTING FILES FROM AN ANSI TAPE
+-------------------------------------
+
+Extract everything from a tape image into the current directory:
+
+    cd empty-dir
+    ansitape -xv mt=backup.tap
+
+Extract only matching names; '?' and '*' wildcards are supported,
+but must be quoted so the shell does not expand them first:
+
+    ansitape -xv mt=backup.tap '*.txt'
+    ansitape -xv mt=backup.tap 'report.???'
+
+Ask before each file (-q; the answers are taken from the terminal
+when standard input carries the tape, so this combination needs an
+interactive terminal):
+
+    cat backup.tap | ansitape -xq
+
+Extract from a physical device:
+
+    ansitape -xv mt=/dev/st0
+
+Send one file's contents to standard output instead of creating a
+disk file (-f), e.g. to pipe or redirect it yourself:
+
+    ansitape -xf mt=backup.tap notes.txt | less
+    ansitape -xf mt=/dev/st0 notes.txt > notes.txt
+
+
+3. LISTING, APPENDING, AND OTHER RECIPES
+----------------------------------------
+
+List the files on a tape (add a second v to dump the raw labels):
+
+    ansitape -t mt=backup.tap
+    ansitape -tv mt=backup.tap
+    cat backup.tap | ansitape -tv
+
+Append more files to an existing tape (works on tape images and
+physical devices; NOT on pipes, because it must backspace over the
+closing tape marks):
+
+    ansitape -rv mt=backup.tap extra.txt
+
+Archive binary data: use fixed-length records with embedded
+carriage control so nothing is stripped or added:
+
+    ansitape -cv rf=f rs=512 cc=e mt=data.tap program
+
+Archive data from a pipeline under a given name (-f reads the file
+contents from stdin):
+
+    lint terrible.c | ansitape -cf mt=lint.tap terrible.lint
+
+Read a multi-volume set: when a continuation tape is needed,
+ansitape asks for the pathname of the next image on the terminal
+(for physical drives it asks you to mount the next reel).
+
+
+4. NOTES
+--------
+
+- SIMH tape image format: each record is stored as a 4-byte
+  little-endian length, the data (odd lengths get one pad byte),
+  and the same length again; a zero length word is a tape mark.
+- Extracted files are created in the current directory with default
+  permissions modified by your umask.
+- The EBCDIC options (-e, IBM labels -i) exist only if the program
+  was built with EBCDIC support: make EBCDIC=-DEBCDIC.
+- See ansitape(1) and ansitape(5) (build/ansitape.1.txt and
+  build/ansitape.5.txt) for the complete description.
