@@ -608,6 +608,106 @@ def t_b18_filename_too_long_rejected(c):
     expect(b"longer than 80" in err, "no explanation: %s" % err)
 
 
+def t_b19_eov_continuation(c):
+    # A file continued onto a second volume (EOV labels) must be
+    # reassembled transparently; the continuation image's pathname is
+    # answered on stdin (WO 9.5, synthetic continuation volumes).
+    def rec(t):
+        n = len(t)
+        return struct.pack("<I", n) + t + (b"\0" if n % 2 else b"") + struct.pack("<I", n)
+
+    def lbl(x):
+        return rec(x.ljust(80).encode())
+
+    mark = b"\0" * 4
+    name = "FILE"
+    h1 = lambda vol, blk: lbl("HDR1" + name.ljust(17) + "VOL100".ljust(6)
+                              + ("%04d" % vol) + "0001" + "0001" + "00"
+                              + " 00001" + " 00001" + " " + blk + "UNIXTAPEV2.1".ljust(13) + " " * 7)
+    h2 = lambda vs: lbl("HDR2" + "D" + "02048" + "00020" + "0" + vs + " " * 17 + " " * 2
+                        + " " + " " + "B" + " " * 11 + "00" + " " * 28)
+    vol1 = (lbl("VOL1" + "VOL100" + " " * 70)
+            + h1(1, "000000") + h2("0") + mark
+            + rec(b"0009HELLO") + mark
+            + lbl("EOV1" + name.ljust(17) + "VOL100".ljust(6) + "000100010001" + "00"
+                  + " 00001" + " 00001" + " " + "000001" + "UNIXTAPEV2.1".ljust(13) + " " * 7)
+            + lbl("EOV2" + "D" + "02048" + "00020" + "0" + "0" + " " * 17 + " " * 2
+                  + " " + " " + "B" + " " * 11 + "00" + " " * 28)
+            + mark)
+    vol2 = (lbl("VOL1" + "VOL100" + " " * 70)
+            + h1(2, "000000") + h2("1") + mark
+            + rec(b"0009WORLD") + mark
+            + lbl("EOF1" + name.ljust(17) + "VOL100".ljust(6) + "000200010001" + "00"
+                  + " 00001" + " 00001" + " " + "000001" + "UNIXTAPEV2.1".ljust(13) + " " * 7)
+            + lbl("EOF2" + "D" + "02048" + "00020" + "0" + "1" + " " * 17 + " " * 2
+                  + " " + " " + "B" + " " * 11 + "00" + " " * 28)
+            + mark + mark)
+    c.write("vol1.tap", vol1)
+    c.write("vol2.tap", vol2)
+    out = c.outdir()
+    rc, out_b, err = c.run(["-xv", "mt=" + c.path("vol1.tap")],
+                           stdin=(c.path("vol2.tap") + "\n").encode(),
+                           cwd=out)
+    expect(rc == 0, "EOV extract rc=%d err=%s" % (rc, err))
+    expect(c.read(os.path.join("out", "FILE")) == b"HELLO\nWORLD\n",
+           "continued file wrong: %r" % c.read(os.path.join("out", "FILE")))
+
+
+def t_b19b_eov_continuation_missing_fails(c):
+    c.write("vol1.tap", b"")   # replaced below
+    def rec(t):
+        n = len(t)
+        return struct.pack("<I", n) + t + (b"\0" if n % 2 else b"") + struct.pack("<I", n)
+
+    def lbl(x):
+        return rec(x.ljust(80).encode())
+
+    mark = b"\0" * 4
+    vol1 = (lbl("VOL1" + "VOL100" + " " * 70)
+            + lbl("HDR1" + "FILE".ljust(17) + "VOL100".ljust(6) + "000100010001" + "00"
+                  + " 00001" + " 00001" + " " + "000000" + "UNIXTAPEV2.1".ljust(13) + " " * 7)
+            + lbl("HDR2" + "D" + "02048" + "00020" + "0" + "0" + " " * 17 + " " * 2
+                  + " " + " " + "B" + " " * 11 + "00" + " " * 28)
+            + mark + rec(b"0009HELLO") + mark
+            + lbl("EOV1" + "FILE".ljust(17) + "VOL100".ljust(6) + "000100010001" + "00"
+                  + " 00001" + " 00001" + " " + "000001" + "UNIXTAPEV2.1".ljust(13) + " " * 7)
+            + mark)
+    c.write("vol1.tap", vol1)
+    out = c.outdir()
+    rc, _, err = c.run(["-x", "mt=" + c.path("vol1.tap")],
+                       stdin=b"", cwd=out)   # no continuation available
+    expect(rc != 0, "missing continuation volume accepted")
+    expect(err, "no diagnostic")
+
+
+def t_b20_unwritable_output_fails(c):
+    c.write("a.txt", "x\n")
+    rc, _, _ = c.run(["-cv", "mt=t.tap", "a.txt"])
+    expect(rc == 0, "create")
+    os.makedirs(c.path("ro"))
+    os.chmod(c.path("ro"), 0o555)          # read-only directory
+    rc, _, err = c.run(["-x", "mt=" + c.path("t.tap")], cwd=c.path("ro"))
+    os.chmod(c.path("ro"), 0o755)          # allow cleanup
+    expect(rc != 0, "unwritable output reported as success")
+    expect(err, "no diagnostic")
+
+
+def t_b21_broken_pipe_fails(c):
+    c.write("big.bin", bytes((i * 13 + 5) % 256 for i in range(200000)))
+    rc, _, _ = c.run(["-cv", "rf=f", "rs=512", "cc=e", "mt=t.tap", "big.bin"])
+    expect(rc == 0, "create")
+    # pipe the tape to a reader that quits early: the writer must fail
+    head = subprocess.Popen(["head", "-c", "100"],
+                            stdin=subprocess.PIPE,
+                            stdout=subprocess.DEVNULL,
+                            cwd=c.dir)
+    proc = subprocess.run([c.binary, "-c", "mt=-", "big.bin"],
+                          stdout=head.stdin, stderr=subprocess.PIPE, cwd=c.dir)
+    head.stdin.close()
+    head.wait(timeout=10)
+    expect(proc.returncode != 0, "broken pipe reported as success")
+
+
 ALL_TESTS = [
     t_b01_text_roundtrip,
     t_b02_create_stdout_equals_file,
@@ -631,6 +731,10 @@ ALL_TESTS = [
     t_b16_ibm_variable_rejected,
     t_b17_long_filename,
     t_b18_filename_too_long_rejected,
+    t_b19_eov_continuation,
+    t_b19b_eov_continuation_missing_fails,
+    t_b20_unwritable_output_fails,
+    t_b21_broken_pipe_fails,
     t_wo83_historical_date,
     t_wo66_append_truncates_stale,
     t_wo55_no_path_traversal,

@@ -614,7 +614,10 @@ void write_volume_set(void)
 	    ansi_close();
 	} while (j != END_OF_SET);
 
-	tape_space(T_BSF, 1); 	/* back up past last tape mark */
+	if (tape_space(T_BSF, 1) != 0) {
+	    fprintf(stderr, "cannot backspace over the closing tape mark - append rejected\n");
+	    exit(EXIT_FAILURE);
+	};
     };
 
     for (j = 0; j < main_file_count; j++)
@@ -622,7 +625,10 @@ void write_volume_set(void)
     /* Logical end of volume: the trailer labels' tape mark plus one
      * more (ISO 1001 double mark).  A volume with no file sections
      * gets both closing marks itself. */
-    tape_space(T_WEOF, tcb.file_count > 0 ? 1 : 2);
+    if (tape_space(T_WEOF, tcb.file_count > 0 ? 1 : 2) != 0) {
+	fprintf(stderr, "error writing the closing tape mark(s)\n");
+	tape_errors++;
+    };
     if (func == WRITE && tape_truncate() != 0) {
 	fprintf(stderr, "could not truncate obsolete data beyond end of volume\n");
 	tape_errors++;
@@ -956,7 +962,7 @@ void read_file(void)
     int 	    max_reclen,
 		    reclen;
     char	   *record;
-    FILE	   *fp;
+    FILE	   *fp = NULL;
     int skip = 0;
 
     record = malloc(max_reclen = tcb.rec_size + 20);
@@ -978,12 +984,27 @@ void read_file(void)
     }
 
     while ((reclen = ansi_read(record, max_reclen)) >= 0) {
-	if (!skip) {
-	   fwrite(record, sizeof(char), reclen, fp);
-	}
-    }
-    if (!flag_stdio && !skip)
-	fclose(fp);
+	if (!skip && reclen > 0) {
+	   if (fwrite(record, sizeof(char), reclen, fp) != (size_t) reclen) {
+	      fprintf(stderr, "write error on %s: %s\n",
+		      tcb.unix_filename, strerror(errno));
+	      tape_errors++;
+	      skip = 1;		/* keep reading the tape, stop writing */
+	   };
+	};
+    };
+    if (!flag_stdio && fp != NULL) {
+	if (fflush(fp) != 0 || ferror(fp)) {
+	    fprintf(stderr, "write error on %s: %s\n",
+		    tcb.unix_filename, strerror(errno));
+	    tape_errors++;
+	};
+	if (fclose(fp) != 0) {
+	    fprintf(stderr, "close error on %s: %s\n",
+		    tcb.unix_filename, strerror(errno));
+	    tape_errors++;
+	};
+    };
     free(record);
 }
 
@@ -1381,6 +1402,7 @@ void next_volume(void)
     char	   *newname;
     char	   *p;
     int 	    n;
+    int 	    stdin_busy;
 
     if (tape_is_device()) {
 	tape_space(T_OFFL, 1);
@@ -1388,17 +1410,22 @@ void next_volume(void)
 	yes_or_no();
     } else {
 	/* For tape images (or standard i/o), ask for the pathname of
-	 * the next image.  Read the answer from the terminal if
-	 * possible, so the tape can be piped through stdin. */
+	 * the next image.  If standard input carries the tape itself,
+	 * the answer must come from the terminal; fail explicitly if
+	 * there is none (WO 9.3).  Otherwise standard input can
+	 * provide the path, which keeps continuation volumes
+	 * scriptable for tests. */
+	stdin_busy = (tapename == NULL || strcmp(tapename, "-") == 0);
 	tape_close();
 	fprintf(stderr, "Enter pathname of the next tape image and press return: ");
 	p = NULL;
-	tty = fopen("/dev/tty", "r");
-	if (tty != NULL) {
-	    p = fgets(buf, sizeof(buf), tty);
-	    fclose(tty);
-	} else if (tapename == NULL || strcmp(tapename, "-") != 0) {
-	    /* stdin is not carrying tape data, so read from it. */
+	if (stdin_busy) {
+	    tty = fopen("/dev/tty", "r");
+	    if (tty != NULL) {
+		p = fgets(buf, sizeof(buf), tty);
+		fclose(tty);
+	    };
+	} else {
 	    p = fgets(buf, sizeof(buf), stdin);
 	};
 	if (p == NULL) {

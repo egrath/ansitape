@@ -333,6 +333,22 @@ int tape_open(const char *path, int flags, int needs_seek)
 #else
 	tkind = TK_DEVICE;
 	tfd = open(path, flags & (O_RDONLY | O_WRONLY | O_RDWR));
+	if (tfd < 0)
+	    return -1;
+#ifdef MTIOCGET
+	/* Not every character device is a magnetic tape: verify the
+	 * drive answers the tape status ioctl (WO 11.1). */
+	{
+	    struct mtget mtget;
+
+	    if (ioctl(tfd, MTIOCGET, &mtget) < 0) {
+		tape_open_err = "not a magnetic tape device (MTIOCGET failed)";
+		close(tfd);
+		tfd = -1;
+		return -1;
+	    };
+	}
+#endif
 	return tfd;
 #endif
     }

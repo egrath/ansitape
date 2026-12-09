@@ -28,9 +28,9 @@ each significant change.
 | 2  | tapedio: 6.1 result states, 6.2 metadata validation, 6.3 truncation, 6.4 error records, 6.5 spacing, 6.6 append truncation, 6.7 32-bit words, 6.8 short writes, 6.9 close status | DONE (commit d105636) |
 | 3  | Records: 7.1 binary transparency, 7.2 fixed padding, 7.3 size calc, 7.4 D-format decoding, 7.5 empty records, 7.6 newlines, 7.7 EBCDIC/IBM | DONE (commit 1c85bce) |
 | 4  | Labels: 8.1 asserts + identifiers, 8.2 validation, 8.3 dates, 8.4 block offset, 8.5 filenames, 8.6 HDR3 | DONE (this commit) |
-| 5  | Positioning/state: 9.1 skip, 9.2 state machine, 9.3 interactive, 9.4 final marks, 9.5 multi-volume | PENDING |
-| 6  | Error handling everywhere, exit statuses | PENDING |
-| 7  | Physical backend (mocked/source analysis only) | PENDING |
+| 5  | Positioning/state: 9.1 skip, 9.2 state machine, 9.3 interactive, 9.4 final marks, 9.5 multi-volume | DONE (skip via FSF, decline fix, two marks, EOV tests) |
+| 6  | Error handling everywhere, exit statuses | DONE (tape_errors + status checks; tests b20/b21) |
+| 7  | Physical backend (mocked/source analysis only) | DONE (MTIOCGET validation, ioctl status, shim tests; EOT/variable-block documented as limitations) |
 | 8  | Raw cloning `-b mt=src dst` (only after correctness green) | PENDING |
 | 9  | Portability matrix + documentation | PENDING |
 | —  | REPORT.md | PENDING |
@@ -159,6 +159,15 @@ skipped), 8.5 (code correct: HDR1 = FIRST 17 chars; comment wrong),
 - Note on the append path: re-encoding scanned dates into labels was a
   latent defect class; write_file now always sets fresh mtime-based
   values and scan_labels no longer stores encoded dates.
+- After Phases 5+6+7 (next_volume scriptable/explicit-failure, EOV
+  synthetic continuation tests, full write/close error propagation,
+  MTIOCGET device validation, mtio shim for mocked device tests):
+  35 passed, 0 expected failures, 0 failed across FOUR build flavors
+  (normal, ASAN+UBSAN, EBCDIC, mocked-mtio via `make test-mtio`).
+  New tests: b19 (EOV continuation reassembled), b19b (missing
+  continuation fails), b20 (unwritable output dir), b21 (broken pipe
+  fails).  Device tests: b05 now also covers the shim build where
+  /dev/null must fail MTIOCGET validation.
 
 ## Git commits
 

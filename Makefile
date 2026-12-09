@@ -121,6 +121,15 @@ test-ebcdic:
 		build/ebcdic/ansitape
 	python3 tests/run_tests.py build/ebcdic/ansitape
 
+# Mocked physical-tape backend tests: the mtio code path is compiled
+# against a minimal shim header; ioctls stay real and fail on non-tape
+# media, which is what the device error-path tests assert.
+test-mtio:
+	$(MAKE) --no-print-directory BUILD=build/mtio \
+		CFLAGS="$(CFLAGS) -DHAVE_MTIO -Itests/mtio_shim" \
+		build/mtio/ansitape
+	python3 tests/run_tests.py build/mtio/ansitape
+
 install: $(BIN)
 	mkdir -p $(BINDIR)
 	cp $(BIN) $(BINDIR)/ansitape
@@ -131,4 +140,4 @@ install: $(BIN)
 	else cp src/ansitape.5.tbl $(MANDIR)/man5/ansitape.5; \
 	fi
 
-.PHONY: all clean install docs test test-sanitize test-ebcdic
+.PHONY: all clean install docs test test-sanitize test-ebcdic test-mtio
